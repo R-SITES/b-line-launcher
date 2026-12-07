@@ -624,6 +624,19 @@ def hot_experts_from_log():
     return None, None
 
 
+def last_tok_s_from_log():
+    """Decode speed (tok/s) of the most recent completed request - the last REQ_DONE
+    line's tok_s in serve.log. None if no request has completed yet."""
+    try:
+        text = tail_file(SERVE_LOG, n=800)
+        ms = re.findall(r"tok_s=([\d.]+)", text)
+        if ms:
+            return float(ms[-1])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def server_state() -> dict:
     s = settings()
     st = {"unit": UNIT, "unit_active": unit_active(), "port": s["port"], "port_open": False,
@@ -631,9 +644,10 @@ def server_state() -> dict:
           "generated": 0, "prompt": 0, "drafts": 0, "accepted": 0, "accept_pct": None,
           "accept_by_pos": [], "tokens_per_step": None, "preemptions": 0, "hits": 0, "queries": 0,
           "model": "", "gpu": "", "driver": "", "build": "", "pci": "", "vram": None,
-          "experts_hot": None, "experts_total": None}
+          "experts_hot": None, "experts_total": None, "last_tok_s": None}
     st["port_open"] = port_open(int(s["port"]))
     st["experts_hot"], st["experts_total"] = hot_experts_from_log()
+    st["last_tok_s"] = last_tok_s_from_log()
     txt = api_get("/metrics", int(s["port"]))
     if txt:
         m = parse_metrics(txt)

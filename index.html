@@ -697,6 +697,7 @@ function render(d){
   $("live").innerHTML =
     sec("Server",
       `<div class="live-row"><span class="lk"><span class="live-dot ${sv.unit_active?"on":"off"}"></span>${sv.unit_active?"active":"stopped"}</span><span class="lv dim">${sv.model || "-"}</span></div>` +
+      row("Decode", sv.last_tok_s != null ? sv.last_tok_s.toFixed(1) + " tok/s" : "-", sv.last_tok_s != null ? "" : "dim") +
       row("requests", `${sv.running ?? 0} run / ${sv.waiting ?? 0} wait`) +
       row("server RSS", sv.rss_gb != null ? sv.rss_gb + " GiB" : "-", sv.rss_gb != null ? "" : "dim")) +
     sec("Throughput",
