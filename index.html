@@ -194,6 +194,8 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
   border:1px solid var(--border); border-radius:6px; padding:11px;
   font:12px/1.55 ui-monospace,Menlo,monospace; white-space:pre; resize:vertical;}
 .ql-cancel-btn{background:transparent; border-color:var(--border); color:var(--text-dim)}
+.addpreset-btn{background:rgba(188,140,255,.14); border-color:rgba(188,140,255,.45); color:var(--purple)}
+.addpreset-btn:hover{background:rgba(188,140,255,.24)}
 .danger-btn{background:rgba(248,81,73,.12); border-color:rgba(248,81,73,.4); color:var(--red)}
 .danger-btn:hover{border-color:var(--red)}
 #qtError{color:var(--red); font-size:12px; margin-right:auto; display:none}
@@ -344,6 +346,7 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
     <div class="modal-footer">
       <span id="qtError"></span>
       <button class="ql-cancel-btn" onclick="closeModal('quickTestModal')">Close</button>
+      <button class="addpreset-btn" onclick="addToPresetsFromQuickLaunch()">Add to Presets</button>
       <button id="qtGo" onclick="runQuickTest()">Send</button>
     </div>
   </div>
@@ -858,6 +861,16 @@ async function stopHolders(){
 
 // ---------------------------------------------------------------- quick test
 function openQuickTest(){ openModal("quickTestModal"); }
+async function addToPresetsFromQuickLaunch(){
+  const name = prompt("preset name", "my preset");
+  if (!name) return;
+  const d = await api("/api/presets/save", {name, settings: collect(), overrides: OVERRIDES});
+  if (d.ok) {
+    await load();
+    closeModal("quickTestModal");
+    toast("preset saved", name + " — added to the Presets panel");
+  } else toast("save failed", d.message, true);
+}
 async function runQuickTest(){
   const err = $("qtError");
   err.className = ""; err.textContent = "";
