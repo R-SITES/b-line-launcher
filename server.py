@@ -1,0 +1,1065 @@
+#!/usr/bin/env python3
+"""B-Line Launcher - local web UI for the B-Line (Xenithium) Qwen4-35B-A3B serve on Intel Arc.
+
+Serves one page and a handful of endpoints. Stdlib only, loopback by default.
+
+    python3 server.py            # http://localhost:9878
+
+Parity with the Strata launcher, mapped onto B-Line:
+
+| Strata                          | here |
+|---------------------------------|------|
+| engine build dropdown           | build list + rebuild (serve-1card always runs build/) |
+| hardware RAM/VRAM/disk bars     | same, VRAM from ./vram-state (Level Zero Sysman) |
+| launch settings + context pills | settings + KV-pool / context pills |
+| Free VRAM                       | Free RAM: list the big host-RAM holders, stop chosen ones |
+| Launch / Launch with vision     | Launch dropdown, vision on/off |
+| Kill server                     | Stop (systemctl --user stop bline-serve) |
+| Quick Launch                    | Quick Test: send a prompt to the live server, report tok/s |
+| Stats                           | Stats modal: /metrics + serve.log parsed |
+| Model list + delete             | the bake card + delete with confirm, refuses while up |
+| Presets (+ builtins, delete)    | presets.json + deleted-builtins.json, same shapes |
+| Command + engine flags          | command + env overrides + the generated env file path |
+| Flags panel (search, checkboxes)| the XEN_* settings from docs/server-env.md (build_flags_db.py) |
+| Live + engine log               | Live metrics + serve.log tail |
+| Launcher log                    | launcher.out tail |
+| stale page guard                | build_id hash of index.html |
+
+The engine is controlled through the user systemd unit `bline-serve` started with
+`systemd-run --user -p MemoryMax=infinity`, so the 21 GiB engram never lands in a
+session cgroup and the CLI and the UI share one server.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+BLINE = Path(os.environ.get("BLINE_ROOT", str(Path.home() / "b-line"))).expanduser()
+MODEL = Path(os.environ.get("BLINE_MODEL", str(Path.home() / "models/qwen4-35b-a3b-w4"))).expanduser()
+DRAFTER = Path(os.environ.get("BLINE_DRAFTER", str(Path.home() / "models-src/Qwen4-35B-A3B-Dflash2"))).expanduser()
+MODELS_DIR = Path(os.environ.get("BLINE_MODELS_DIR", str(Path.home() / "models"))).expanduser()
+
+
+def cur_model() -> Path:
+    """The model the header dropdown picked; falls back to the BLINE_MODEL default."""
+    return Path(settings().get("model") or MODEL).expanduser()
+
+
+def cur_drafter() -> Path:
+    p = settings().get("drafter_path") or ""
+    if p:
+        return Path(p).expanduser()
+    if "qfn" in str(cur_model()).lower():
+        return (MODELS_DIR / "qfn38-dflash2").expanduser()
+    return DRAFTER
+
+
+def discover_models() -> list[dict]:
+    """Every B-Line-loadable checkpoint under MODELS_DIR, symlinks included.
+
+    A dir counts when it holds config.json or at least one .safetensors shard; symlinks and
+    their targets collapse to one entry (the symlink name wins, it sorts first)."""
+    out: list[dict] = []
+    seen: set = set()
+    if not MODELS_DIR.is_dir():
+        return out
+    for p in sorted(MODELS_DIR.iterdir()):
+        if p.name.startswith("."):
+            continue
+        if "dflash" in p.name.lower() or "drafter" in p.name.lower():
+            continue  # drafters are picked by the model, never launched as one
+        real = p.resolve()
+        if real in seen or not real.is_dir():
+            continue
+        cfg = (real / "config.json").is_file()
+        try:
+            shards = [f for f in real.iterdir() if f.suffix == ".safetensors"]
+        except Exception:  # noqa: BLE001
+            continue
+        if not cfg and len(shards) < 2:
+            continue  # adapters and half-pulled dirs are not checkpoints
+        seen.add(real)
+        gb = 0.0
+        for f in shards:
+            try:
+                gb += f.stat().st_size
+            except Exception:  # noqa: BLE001
+                pass
+        out.append({"name": p.name, "path": str(real), "link": p.is_symlink(),
+                    "config": cfg, "gb": round(gb / 1e9, 2), "shards": len(shards)})
+    return out
+SERVE_LOG = BLINE / "serve.log"
+LAUNCHER_LOG = ROOT / "launcher.out"
+CONFIG = ROOT / "config.json"
+PRESETS = ROOT / "presets.json"
+DELETED_BUILTINS = ROOT / "deleted-builtins.json"
+FLAGS_DB = ROOT / "flags_db.json"
+LAST_LAUNCH = ROOT / "last-launch.json"
+VRAM_BIN = ROOT / "vram-state"
+UNIT = "bline-serve"
+PORT = int(os.environ.get("BLINE_LAUNCHER_PORT", "9878"))
+APP_VERSION = "2.0.0"
+
+DEFAULTS = {
+    "port": 8000, "host": "127.0.0.1", "card": 0, "slots": 16, "context": 262144,
+    "build": "build", "model": "", "drafter_path": "",
+    "kv_pool": "auto", "kv": "int8-v4", "vision": 1, "reserve": "1.6",
+    "prefill_chunk": 4096, "thinking_budget": 8192, "effort_raise": 1,
+    "drafter": 1, "drafter_cut": "0", "feat_tap": 1, "step_rows": 32,
+    "sample_threads": 8, "decode_wire": "bf16",
+    "temperature": "", "top_p": "", "top_k": "", "min_p": "",
+    "presence_penalty": "", "repetition_penalty": "",
+}
+
+CTX_RUNGS = [262144, 524288, 1048576]
+KVPOOL_RUNGS = ["auto", 262144, 524288, 1048576]
+
+# built-in presets: the measured one-card config plus the A/B arms
+BUILTIN_PRESETS = [
+    {"name": "Measured 1-card", "builtin": True,
+     "sub": "serve-1card defaults: 334-430 tok/s on this box",
+     "settings": {"slots": 16, "context": 1048576, "kv_pool": "auto", "kv": "int8-v4",
+                  "vision": 1, "reserve": "1.6", "prefill_chunk": 4096, "thinking_budget": 8192,
+                  "effort_raise": 1, "drafter": 1, "drafter_cut": "0", "feat_tap": 1,
+                  "step_rows": 32, "sample_threads": 8, "decode_wire": "bf16",
+                  "temperature": "", "top_p": "", "top_k": "", "min_p": "",
+                  "presence_penalty": "", "repetition_penalty": ""},
+     "overrides": {}},
+    {"name": "Drafter off (A/B)", "builtin": True,
+     "sub": "XEN_DRAFTER=0 - the 141 tok/s baseline",
+     "settings": {"drafter": 0}, "overrides": {}},
+    {"name": "Vision off", "builtin": True,
+     "sub": "no image encoder: ~1 GiB and KV room back",
+     "settings": {"vision": 0}, "overrides": {}},
+    {"name": "Code / SVG temp 0.6", "builtin": True,
+     "sub": "the sampling the 430 tok/s SVG rolls used",
+     "settings": {"temperature": "0.6"}, "overrides": {}},
+    {"name": "Big pool 1M", "builtin": True,
+     "sub": "XEN_KV_POOL_TOKENS=1048576 fixed",
+     "settings": {"kv_pool": 1048576}, "overrides": {}},
+    {"name": "BEST TUNED QFN", "builtin": True,
+     "sub": "The 80.6 tok/s lane: 262K ctx, pool 262144, 2 slots, reserve 0.5, step-rows 16, drafter-cut 0.02, moe-cpu 16 threads at 100%",
+     "settings": {"context": 262144, "kv_pool": 262144, "kv": "int8-v4", "vision": 0,
+                  "reserve": "0.5", "prefill_chunk": 2048, "thinking_budget": 64, "effort_raise": 1,
+                  "drafter": 1, "drafter_cut": "0.02", "feat_tap": 1, "step_rows": 16,
+                  "sample_threads": 8, "decode_wire": "bf16", "slots": 2,
+                  "temperature": "0.6", "top_p": "0.95", "top_k": "20", "min_p": "0.05",
+                  "drafter_path": ""},
+     "overrides": {"XEN_PLE_RESIDENT": "0", "XEN_PREFIX_CACHE_GIB": "1",
+                   "XEN_HOT_RANK": "auto", "XEN_MOE_CPU": "avx512", "XEN_MOE_CPU_PCT": "100",
+                   "XEN_MOE_CPU_THREADS": "16", "XEN_REQ_LOG": "1"}},
+    {"name": "BEST TUNED QFN + DSpine", "builtin": True,
+     "sub": "PARKED: B-Line's qwen38 loader refuses DSpine (only DFlash2DraftModel). Kept as the record of the try; launch will fail until DSpine is ported for qwen38",
+     "settings": {"context": 262144, "kv_pool": 262144, "kv": "int8-v4", "vision": 0,
+                  "reserve": "0.5", "prefill_chunk": 2048, "thinking_budget": 64, "effort_raise": 1,
+                  "drafter": 1, "drafter_cut": "0.02", "feat_tap": 1, "step_rows": 16,
+                  "sample_threads": 8, "decode_wire": "bf16", "slots": 2,
+                  "temperature": "0.6", "top_p": "0.95", "top_k": "20", "min_p": "0.05",
+                  "drafter_path": "~/models/qwen38-qfn-dspine"},
+     "overrides": {"XEN_PLE_RESIDENT": "0", "XEN_PREFIX_CACHE_GIB": "1",
+                   "XEN_HOT_RANK": "auto", "XEN_MOE_CPU": "avx512", "XEN_MOE_CPU_PCT": "100",
+                   "XEN_MOE_CPU_THREADS": "16", "XEN_SEG_ROWS": "16", "XEN_REQ_LOG": "1"}},
+    {"name": "BEST TUNED QFN v3", "builtin": True,
+     "sub": "all six levers: step-rows 8 + seg-rows 8 (DFlash2-native), 32 moe-cpu threads, reserve 0.25, min-cold 1 / timeout 1000, cut 0.05; hot-rank stays learned",
+     "settings": {"context": 262144, "kv_pool": 262144, "kv": "int8-v4", "vision": 0,
+                  "reserve": "0.25", "prefill_chunk": 2048, "thinking_budget": 64, "effort_raise": 1,
+                  "drafter": 1, "drafter_cut": "0.05", "feat_tap": 1, "step_rows": 8,
+                  "sample_threads": 8, "decode_wire": "bf16", "slots": 2,
+                  "temperature": "0.6", "top_p": "0.95", "top_k": "20", "min_p": "0.05",
+                  "drafter_path": ""},
+     "overrides": {"XEN_PLE_RESIDENT": "0", "XEN_PREFIX_CACHE_GIB": "1",
+                   "XEN_HOT_RANK": "auto", "XEN_MOE_CPU": "avx512", "XEN_MOE_CPU_PCT": "100",
+                   "XEN_MOE_CPU_THREADS": "32", "XEN_SEG_ROWS": "8",
+                   "XEN_MOE_CPU_MIN_COLD": "1", "XEN_MOE_CPU_TIMEOUT_MS": "1000",
+                   "XEN_REQ_LOG": "1"}},
+    {"name": "CUSTOM QFN 88.4", "builtin": True,
+     "sub": "Measured 88.39 tok/s launch: step-rows 16 + seg-rows 8, reserve 0.5, prefill 4096, 22 moe-cpu threads, pct 100, cut 0.05",
+     "settings": {"context": 262144, "kv_pool": 262144, "kv": "int8-v4", "vision": 0,
+                  "reserve": "0.5", "prefill_chunk": 4096, "thinking_budget": 64, "effort_raise": 1,
+                  "drafter": 1, "drafter_cut": "0.05", "feat_tap": 1, "step_rows": 16,
+                  "sample_threads": 8, "decode_wire": "bf16", "slots": 2,
+                  "temperature": "0.6", "top_p": "0.95", "top_k": "20", "min_p": "0.05",
+                  "drafter_path": ""},
+     "overrides": {"XEN_PLE_RESIDENT": "0", "XEN_PREFIX_CACHE_GIB": "1",
+                   "XEN_HOT_RANK": "auto", "XEN_MOE_CPU": "avx512", "XEN_MOE_CPU_PCT": "100",
+                   "XEN_MOE_CPU_THREADS": "22", "XEN_SEG_ROWS": "8",
+                   "XEN_MOE_CPU_MIN_COLD": "1", "XEN_MOE_CPU_TIMEOUT_MS": "1000",
+                   "XEN_REQ_LOG": "1"}},
+    {"name": "35B Art", "builtin": True,
+     "sub": "art rolls: temperature 0.45, top_p 0.9, vision OFF (vision + DFlash2 + 1M ctx on one card drops the roll late)",
+     "settings": {"temperature": "0.45", "top_p": "0.9", "vision": 0}, "overrides": {}},
+]
+
+# host-RAM holders worth offering to stop before a launch (never the engine itself)
+RAM_HOLDERS = {
+    "comfyui": ("main.py", "ComfyUI"),
+    "acestep": ("acestep", "ACE-Step"),
+    "vllm": ("vllm", "vLLM"),
+    "tts": ("qwen3_tts_server", "Qwen3-TTS"),
+    "kokoro": ("kokoro", "Kokoro"),
+}
+
+
+# ---------------------------------------------------------------- helpers
+
+def sh(cmd: list[str], timeout: int = 20) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
+    except Exception as e:  # noqa: BLE001
+        return 1, str(e)
+
+
+def port_open(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.7):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def tail_file(path: Path, n: int = 120, max_bytes: int = 400_000) -> str:
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            f.seek(max(0, size - max_bytes))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+        return "\n".join(lines[-n:])
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def parse_metrics(text: str) -> dict:
+    d: dict[str, float] = {}
+    pos: dict[str, float] = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        head, _, val = line.rpartition(" ")
+        try:
+            v = float(val)
+        except ValueError:
+            continue
+        if 'position="' in head:
+            pos[head.split('position="')[1].split('"')[0]] = v
+        else:
+            d[head.split("{")[0]] = v
+    d["_pos"] = pos
+    return d
+
+
+def api_get(path: str, port: int, timeout: float = 2.5) -> str:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:
+            return r.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def settings() -> dict:
+    s = dict(DEFAULTS)
+    s.setdefault("overrides", {})
+    try:
+        s.update(json.loads(CONFIG.read_text()))
+    except Exception:  # noqa: BLE001
+        pass
+    return s
+
+
+def _model_env_served_name(model: Path) -> str:
+    """The XEN_SERVED_NAME pinned by the model's own settings file (models/*.env,
+    models/presets/*.env), matched by the XEN_MODEL path inside the file - the same
+    scan start-server.sh does, so launcher and engine agree on the name."""
+    try:
+        want = model.resolve()
+    except Exception:  # noqa: BLE001
+        want = model
+    files = []
+    for d in (BLINE / "models", BLINE / "models" / "presets"):
+        files.extend(sorted(d.glob("*.env")))
+    for f in files:
+        vals: dict[str, str] = {}
+        try:
+            for line in f.read_text().splitlines():
+                line = line.strip()
+                if line.startswith("XEN_") and "=" in line:
+                    k, _, v = line.partition("=")
+                    vals[k.strip()] = v.strip().strip("\"'")
+            if not vals.get("XEN_MODEL") or not vals.get("XEN_SERVED_NAME"):
+                continue
+            if Path(vals["XEN_MODEL"]).expanduser().resolve() == want:
+                return vals["XEN_SERVED_NAME"]
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def auto_served_name(model: Path) -> str:
+    """The served model name when the setting is empty: the model's own .env pin, else
+    the checkpoint's folder name (docs/server-env.md: 'empty: the checkpoint's folder name')."""
+    return _model_env_served_name(model) or model.name
+
+
+def save_settings(new: dict) -> dict:
+    cur = settings()
+    ov = dict(cur.get("overrides") or {})
+    ov.update(new.pop("overrides", None) or {})
+    old_model = Path(str(cur.get("model") or MODEL))
+    cur.update(new)
+    # The served name follows the checkpoint: generated (folder name / .env pin) and
+    # inserted into overrides whenever it is empty or still the previous model's generated
+    # name. A name the owner typed by hand is kept.
+    new_model = Path(str(cur.get("model") or MODEL))
+    have = str(ov.get("XEN_SERVED_NAME") or "").strip()
+    if not have or have == auto_served_name(old_model):
+        ov["XEN_SERVED_NAME"] = auto_served_name(new_model)
+    cur["overrides"] = ov
+    CONFIG.write_text(json.dumps(cur, indent=1))
+    return cur
+
+
+def unit_active() -> bool:
+    rc, _ = sh(["systemctl", "--user", "is-active", "--quiet", UNIT], timeout=8)
+    return rc == 0
+
+
+_VRAM_CACHE: dict = {"t": 0.0, "v": None}
+
+
+def vram_state(pci: str = "") -> dict | None:
+    """Device memory from Level Zero Sysman, the same call the engine's l0::vram_state uses.
+
+    ./vram-state [pci] prints {"pci","total_gib","free_gib","used_gib"}. Cached 5 s: the UI
+    polls every 4 s and the query spawns a process. The helper needs the loader/driver
+    environment the engine runs on (unpacked 26.44 + our 1.34 loader), which a desktop
+    shell does not have, so it is built here instead of inherited.
+    """
+    if not VRAM_BIN.is_file():
+        return None
+    now = time.time()
+    if _VRAM_CACHE["v"] is not None and now - _VRAM_CACHE["t"] < 5:
+        return _VRAM_CACHE["v"]
+    loader = Path.home() / "ze-loader-1.34.0"
+    neo = Path.home() / "neo-26.44.40734.8"
+    env = dict(os.environ)
+    if (loader / "lib/libze_loader.so.1").is_file():
+        ld = [str(loader / "lib")]
+        alt = neo / "root/usr/lib/x86_64-linux-gnu/libze_intel_gpu.so.1"
+        if alt.is_file():
+            ld += [str(neo / "root/usr/lib/x86_64-linux-gnu"), str(neo / "root/usr/local/lib")]
+            env["ZE_ENABLE_ALT_DRIVERS"] = str(alt)
+        if env.get("LD_LIBRARY_PATH"):
+            ld.append(env["LD_LIBRARY_PATH"])
+        env["LD_LIBRARY_PATH"] = ":".join(ld)
+    v = None
+    try:
+        p = subprocess.run([str(VRAM_BIN)] + ([pci] if pci else []),
+                           capture_output=True, text=True, timeout=10, env=env)
+        if p.returncode == 0 and p.stdout.startswith("{"):
+            d = json.loads(p.stdout)
+            if "error" not in d:
+                v = d
+    except Exception:  # noqa: BLE001
+        pass
+    _VRAM_CACHE["t"] = now
+    _VRAM_CACHE["v"] = v
+    return v
+
+
+# ---------------------------------------------------------------- facts
+
+def model_status() -> dict:
+    MODEL = cur_model()
+    DRAFTER = cur_drafter()
+
+    def count(pattern: str, expect: int) -> dict:
+        files = sorted(MODEL.glob(pattern))
+        size = sum(f.stat().st_size for f in files if f.is_file())
+        return {"found": len(files), "expect": expect, "ok": len(files) >= expect, "gb": round(size / 1e9, 2)}
+
+    m = {"path": str(MODEL), "exists": MODEL.is_dir(), "config": (MODEL / "config.json").is_file(),
+         "experts": count("experts-L*.safetensors", 40), "trunk": count("trunk-*.safetensors", 2),
+         "ple": count("ple-int8-*.safetensors", 8),
+         "mtp": (MODEL / "runtime/mtp-int4-vhead").is_dir()}
+    m["total_gb"] = round(sum(f.stat().st_size for f in MODEL.rglob("*") if f.is_file()) / 1e9, 2) if MODEL.is_dir() else 0
+    m["files"] = sum(1 for f in MODEL.rglob("*") if f.is_file()) if MODEL.is_dir() else 0
+    m["drafter_path"] = str(DRAFTER)
+    m["drafter_ok"] = (DRAFTER / "config.json").is_file() and (DRAFTER / "model.safetensors").is_file()
+    try:
+        m["drafter_mb"] = round((DRAFTER / "model.safetensors").stat().st_size / 1e6, 1)
+    except Exception:  # noqa: BLE001
+        m["drafter_mb"] = 0
+    bake = {}
+    try:
+        cfg = json.loads((MODEL / "config.json").read_text())
+        q = cfg.get("quantization_config", {})
+        bake = {"bake": q.get("xenithium_bake"), "bits": q.get("bits"), "group": q.get("group_size"),
+                "ple": cfg.get("text_config", {}).get("ple_embedding_dtype"),
+                "layers": cfg.get("text_config", {}).get("num_hidden_layers"),
+                "experts": cfg.get("text_config", {}).get("num_experts"),
+                "topk": cfg.get("text_config", {}).get("num_experts_per_tok")}
+    except Exception:  # noqa: BLE001
+        pass
+    m["bake"] = bake
+    m["env_file"] = str(BLINE / "models/qwen4-35b-a3b.env")
+    return m
+
+
+def engine_info() -> dict:
+    info = {"path": str(BLINE), "exists": BLINE.is_dir()}
+    rc, rev = sh(["git", "-C", str(BLINE), "rev-parse", "--short", "HEAD"], timeout=8)
+    info["rev"] = rev if rc == 0 else ""
+    rc, date = sh(["git", "-C", str(BLINE), "log", "-1", "--format=%cd", "--date=short"], timeout=8)
+    info["rev_date"] = date if rc == 0 else ""
+    exe = BLINE / "build/xenithium-server"
+    info["built"] = exe.is_file()
+    if exe.is_file():
+        st = exe.stat()
+        info["built_mtime"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+        info["built_size_mb"] = round(st.st_size / 1e6, 1)
+        info["sha8"] = hashlib.sha256(exe.read_bytes()).hexdigest()[:8]
+    else:
+        info["sha8"] = ""
+    info["runtime26_44"] = (Path.home() / "neo-26.44.40734.8/root/usr/bin/ocloc-26.44.1").is_file()
+    return info
+
+
+def builds_info() -> dict:
+    """Engine builds on disk. serve-1card.sh always runs build/, so this is info + a rebuild."""
+    out = {"active": "build", "dir": str(BLINE / "build"), "list": []}
+    pref = str(settings().get("build") or "build")
+    dirs = sorted(BLINE.glob("build*"), key=lambda d: (0 if d.name == "build-qfn" else 1, d.name))
+    for d in dirs:
+        exe = d / "xenithium-server"
+        if not exe.is_file():
+            continue
+        st = exe.stat()
+        out["list"].append({"name": d.name, "path": str(d),
+                            "mtime": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime)),
+                            "size_mb": round(st.st_size / 1e6, 1),
+                            "active": d.name == pref})
+    out["active"] = pref
+    return out
+
+
+def system_info() -> dict:
+    info: dict = {}
+    try:
+        mem = Path("/proc/meminfo").read_text()
+        total = int(re.search(r"MemTotal:\s+(\d+)", mem).group(1)) * 1024
+        avail = int(re.search(r"MemAvailable:\s+(\d+)", mem).group(1)) * 1024
+        info["ram_total_gb"] = round(total / 1e9, 1)
+        info["ram_used_gb"] = round((total - avail) / 1e9, 1)
+        info["ram_avail_gb"] = round(avail / 1e9, 1)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        disk = shutil.disk_usage("/")
+        info["disk_total_gb"] = round(disk.total / 1e9, 1)
+        info["disk_free_gb"] = round(disk.free / 1e9, 1)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        info["cpu"] = Path("/proc/cpuinfo").read_text().split("model name")[1].split("\n")[0].split(":")[1].strip()
+        info["cores"] = os.cpu_count()
+    except Exception:  # noqa: BLE001
+        pass
+    rc, out = sh(["lspci", "-nn"], timeout=8)
+    if rc == 0:
+        for line in out.splitlines():
+            if "Display" in line or "VGA" in line:
+                info["gpu"] = line.split(": ", 1)[-1].strip()
+                break
+    return info
+
+
+def hot_experts_from_log():
+    """The load line's 'hot experts N of M' - emitted once per start, near the top of
+    serve.log (the launcher truncates it at every launch). Returns (hot, total) or (None, None)."""
+    try:
+        with open(SERVE_LOG, "r", errors="replace") as f:
+            head = f.read(65536)
+        ms = re.findall(r"hot experts (\d+) of (\d+)", head)
+        if ms:
+            return int(ms[-1][0]), int(ms[-1][1])
+    except Exception:  # noqa: BLE001
+        pass
+    return None, None
+
+
+def server_state() -> dict:
+    s = settings()
+    st = {"unit": UNIT, "unit_active": unit_active(), "port": s["port"], "port_open": False,
+          "running": None, "waiting": None, "kv_used": None, "kv_pool": None, "rss_gb": None,
+          "generated": 0, "prompt": 0, "drafts": 0, "accepted": 0, "accept_pct": None,
+          "accept_by_pos": [], "tokens_per_step": None, "preemptions": 0, "hits": 0, "queries": 0,
+          "model": "", "gpu": "", "driver": "", "build": "", "pci": "", "vram": None,
+          "experts_hot": None, "experts_total": None}
+    st["port_open"] = port_open(int(s["port"]))
+    st["experts_hot"], st["experts_total"] = hot_experts_from_log()
+    txt = api_get("/metrics", int(s["port"]))
+    if txt:
+        m = parse_metrics(txt)
+        st["running"] = m.get("vllm:num_requests_running")
+        st["waiting"] = m.get("vllm:num_requests_waiting")
+        st["kv_used"] = m.get("xenithium:kv_used_tokens")
+        st["kv_pool"] = m.get("xenithium:kv_pool_tokens")
+        st["rss_gb"] = round(m.get("process_resident_memory_bytes", 0) / 1e9, 2)
+        st["generated"] = int(m.get("vllm:generation_tokens_total", 0))
+        st["prompt"] = int(m.get("vllm:prompt_tokens_total", 0))
+        st["drafts"] = int(m.get("vllm:spec_decode_num_drafts_total", 0))
+        st["accepted"] = int(m.get("vllm:spec_decode_num_accepted_tokens_total", 0))
+        st["preemptions"] = int(m.get("vllm:num_preemptions_total", 0))
+        st["hits"] = int(m.get("vllm:prefix_cache_hits_total", 0))
+        st["queries"] = int(m.get("vllm:prefix_cache_queries_total", 0))
+        pos = m.get("_pos", {})
+        prev = st["drafts"] or None
+        for i in range(5):
+            v = pos.get(str(i))
+            if v is None:
+                break
+            st["accept_by_pos"].append(round(100 * v / prev, 1) if prev else None)
+            prev = v
+        if st["drafts"]:
+            st["accept_pct"] = round(100 * st["accepted"] / (7 * st["drafts"]), 1)
+            st["tokens_per_step"] = round((st["accepted"] + st["drafts"]) / st["drafts"], 2)
+    models = api_get("/v1/models", int(s["port"]))
+    if models:
+        try:
+            j = json.loads(models)["data"][0]
+            st["model"] = j.get("id", "")
+            dev = j.get("devices", [{}])[0]
+            st["gpu"] = dev.get("name", "")
+            st["driver"] = dev.get("driver", "")
+            st["build"] = j.get("build", "")
+            st["pci"] = dev.get("pci", "")
+        except Exception:  # noqa: BLE001
+            pass
+    st["vram"] = vram_state(st.get("pci", ""))
+    return st
+
+
+LOG_PATTERNS = {
+    "step": r"(\d+) decode steps median ([\d.]+) ms p90 ([\d.]+)",
+    "prefill": r"prefill (\d+) tokens in (\d+) calls at (\d+) tok/s",
+    "kv": r"KV pool (\d+) / (\d+) tokens used, (\d+) preemptions",
+    "prefix": r"prefix cache (\d+) / (\d+) prompt tokens hit, (\d+) snapshots",
+    "rss": r"host RSS ([\d.]+) GiB, ([\d.]+) / ([\d.]+) GiB free",
+    "hot": r"hot experts (\d+) of (\d+)",
+}
+
+
+def stats_from_log() -> dict:
+    """Last values of each engine status field in serve.log, the way Strata reads its engine logs."""
+    out = {}
+    try:
+        text = tail_file(SERVE_LOG, n=400)
+    except Exception:  # noqa: BLE001
+        return out
+    for key, pat in LOG_PATTERNS.items():
+        ms = re.findall(pat, text)
+        if ms:
+            out[key] = ms[-1]
+    return out
+
+
+# ---------------------------------------------------------------- presets
+
+def load_presets() -> list[dict]:
+    try:
+        user = json.loads(PRESETS.read_text())
+    except Exception:  # noqa: BLE001
+        user = []
+    deleted = set()
+    try:
+        deleted = set(json.loads(DELETED_BUILTINS.read_text()))
+    except Exception:  # noqa: BLE001
+        pass
+    out = [dict(p) for p in BUILTIN_PRESETS if p["name"] not in deleted]
+    out += [dict(p, builtin=False) for p in user]
+    return out
+
+
+def deleted_builtins_list() -> list[str]:
+    try:
+        return json.loads(DELETED_BUILTINS.read_text())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+# ---------------------------------------------------------------- control
+
+def env_overrides(s: dict) -> list[str]:
+    """Ordered env assignments for the launch line. A flag-panel override replaces the
+    setting's own value instead of stacking a second assignment of the same name."""
+    ov = dict(s.get("overrides") or {})
+    env: dict[str, str] = {}
+    env["CARD"] = str(s["card"])
+    b = str(s.get("build") or "build")
+    if b and b != "build":
+        env["XEN_BIN"] = str(BLINE / b / "xenithium-server")
+    env["MODEL"] = str(cur_model())
+    env["DRAFTER"] = str(cur_drafter())
+    env["HOST"] = str(s["host"])
+    env["PORT"] = str(s["port"])
+    env["XEN_SLOTS"] = str(s["slots"])
+    env["XEN_CONTEXT"] = str(s["context"])
+    env["XEN_KV"] = str(s["kv"])
+    env["XEN_VISION"] = str(s["vision"])
+    env["XEN_RESERVE"] = str(s["reserve"])
+    env["XEN_PREFILL_CHUNK"] = str(s["prefill_chunk"])
+    env["XEN_THINKING_BUDGET"] = str(s["thinking_budget"])
+    env["XEN_EFFORT_RAISE"] = str(s["effort_raise"])
+    env["XEN_DRAFTER"] = str(s["drafter"])
+    env["XEN_DRAFTER_CUT"] = str(s["drafter_cut"])
+    env["XEN_SAMPLE_THREADS"] = str(s["sample_threads"])
+    if str(s["kv_pool"]).lower() != "auto":
+        env["XEN_KV_POOL_TOKENS"] = str(s["kv_pool"])
+    for k in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "repetition_penalty"):
+        if str(s.get(k, "")).strip() != "":
+            env["XEN_" + k.upper()] = str(s[k])
+    for k, v in sorted(ov.items()):
+        name = k if k.startswith("XEN_") else ("CARD" if k == "card" else "XEN_" + k)
+        env[name] = str(v)
+    # Never launch with an empty served name: auto-generate it (the model's .env pin, else
+    # the checkpoint's folder name). An empty name advertises model id "" and every client
+    # and green-light probe reads that as "no models listed".
+    if not str(env.get("XEN_SERVED_NAME", "")).strip():
+        env["XEN_SERVED_NAME"] = auto_served_name(cur_model())
+    return [f"{k}={v}" for k, v in env.items()]
+
+
+def cmd_preview(s: dict) -> str:
+    env = env_overrides(s)
+    flags = ["--decode-wire", str(s["decode_wire"])]
+    if int(s["step_rows"]) != 32:
+        flags += ["--step-rows", str(s["step_rows"])]
+    if int(s["feat_tap"]) != 1:
+        flags += ["--drafter-feat-tap", str(s["feat_tap"])]
+    inner = f"cd {BLINE} && " + " ".join(env) + " scripts/b70/serve-1card.sh " + " ".join(flags)
+    return (f"systemd-run --user --unit={UNIT} --collect -p MemoryMax=infinity -p Nice=-5 -- "
+            f"bash -lc '{inner} > {SERVE_LOG} 2>&1'")
+
+
+def launch(s: dict) -> dict:
+    if unit_active():
+        return {"ok": False, "message": f"{UNIT} is already running - stop it first"}
+    if port_open(int(s["port"])):
+        return {"ok": False, "message": f"port {s['port']} is in use by something else"}
+    if not (BLINE / "build/xenithium-server").is_file():
+        return {"ok": False, "message": "no build/xenithium-server - build the engine first"}
+    m = cur_model()
+    if not (m / "config.json").is_file():
+        return {"ok": False, "message": f"no baked model at {m}"}
+    rc, out = sh(["bash", "-lc", cmd_preview(s)], timeout=30)
+    if rc != 0:
+        return {"ok": False, "message": out or "systemd-run failed"}
+    for _ in range(40):
+        if unit_active():
+            break
+        time.sleep(0.5)
+    try:
+        LAST_LAUNCH.write_text(json.dumps(
+            {"settings": dict(s), "cmd": cmd_preview(s), "ts": time.time()}, indent=1))
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True, "message": f"{UNIT} started", "cmd": cmd_preview(s)}
+
+
+# ------------------------------------------------------- load live / last launch
+
+ENV_TO_SETTING = {
+    "CARD": "card", "HOST": "host", "PORT": "port",
+    "XEN_SLOTS": "slots", "XEN_CONTEXT": "context", "XEN_KV": "kv",
+    "XEN_VISION": "vision", "XEN_RESERVE": "reserve",
+    "XEN_PREFILL_CHUNK": "prefill_chunk", "XEN_THINKING_BUDGET": "thinking_budget",
+    "XEN_EFFORT_RAISE": "effort_raise", "XEN_DRAFTER": "drafter",
+    "XEN_DRAFTER_CUT": "drafter_cut", "XEN_SAMPLE_THREADS": "sample_threads",
+    "XEN_TEMPERATURE": "temperature", "XEN_TOP_P": "top_p", "XEN_TOP_K": "top_k",
+    "XEN_MIN_P": "min_p", "XEN_PRESENCE_PENALTY": "presence_penalty",
+    "XEN_REPETITION_PENALTY": "repetition_penalty", "XEN_KV_POOL_TOKENS": "kv_pool",
+}
+FLAG_TO_SETTING = {"--decode-wire": "decode_wire", "--step-rows": "step_rows",
+                   "--drafter-feat-tap": "feat_tap"}
+
+
+def live_launch():
+    """Parse the RUNNING unit's launch line (systemd ExecStart) back into settings +
+    overrides. Works for launches made from the CLI too - it reads what is really up.
+    Returns None when the unit is not running."""
+    if not unit_active():
+        return None
+    rc, out = sh(["systemctl", "--user", "show", UNIT, "-p", "ExecStart"], timeout=10)
+    if rc != 0 or "argv[]=" not in out:
+        return None
+    argv = out.split("argv[]=", 1)[1].split(" ; ignore_errors=", 1)[0]
+    inner = argv.split(" -lc ", 1)[1] if " -lc " in argv else argv
+    try:
+        toks = shlex.split(inner)
+    except ValueError:
+        toks = inner.split()
+    env: dict[str, str] = {}
+    flags: list[str] = []
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t.endswith("serve-1card.sh"):
+            i += 1
+            while i < len(toks):
+                if toks[i].startswith("--"):
+                    flags.append(toks[i])
+                    if i + 1 < len(toks) and not toks[i + 1].startswith("--") and toks[i + 1] not in (">", "2>&1"):
+                        flags.append(toks[i + 1])
+                        i += 1
+                i += 1
+            break
+        if "=" in t and not t.startswith("-") and not t.startswith(">"):
+            k, _, v = t.partition("=")
+            env[k] = v
+        i += 1
+    st: dict = {"kv_pool": "auto", "temperature": "", "top_p": "", "top_k": "",
+                "min_p": "", "presence_penalty": "", "repetition_penalty": "",
+                "decode_wire": "bf16", "step_rows": 32, "feat_tap": 1}
+    ov: dict = {}
+    for k, v in env.items():
+        if k in ENV_TO_SETTING:
+            st[ENV_TO_SETTING[k]] = v
+        elif k == "MODEL":
+            st["model"] = v
+        elif k == "DRAFTER":
+            st["drafter_path"] = v
+        elif k == "XEN_BIN":
+            m = re.search(r"/(build-[^/]+)/xenithium-server", v)
+            st["build"] = m.group(1) if m else "build"
+        elif k.startswith("XEN_"):
+            ov[k] = v
+    for j in range(0, len(flags) - 1, 2):
+        f, v = flags[j], flags[j + 1]
+        if f in FLAG_TO_SETTING:
+            st[FLAG_TO_SETTING[f]] = v
+    return {"settings": st, "overrides": ov, "cmd": inner}
+
+
+def last_launch():
+    try:
+        return json.loads(LAST_LAUNCH.read_text())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def stop() -> dict:
+    rc, _ = sh(["systemctl", "--user", "stop", UNIT], timeout=60)
+    for _ in range(30):
+        if not unit_active() and not port_open(settings()["port"]):
+            break
+        time.sleep(0.5)
+    return {"ok": rc == 0, "message": "stopped" if rc == 0 else "stop failed"}
+
+
+def rebuild() -> dict:
+    if unit_active():
+        return {"ok": False, "message": "stop the server before rebuilding"}
+    log = BLINE / "build.log"
+    rc, _ = sh(["bash", "-lc",
+                f"systemd-run --user --unit=bline-build --collect -p MemoryMax=infinity -p Nice=10 -- "
+                f"bash -lc 'cd {BLINE} && JOBS=12 scripts/b70/build.sh > {log} 2>&1; echo EXIT=$? >> {log}'"],
+               timeout=30)
+    if rc != 0:
+        return {"ok": False, "message": "systemd-run failed"}
+    return {"ok": True, "message": f"building, log {log}"}
+
+
+# ---------------------------------------------------------------- free RAM (parity: Free VRAM)
+
+def ram_holders() -> list[dict]:
+    out = []
+    try:
+        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
+    except Exception:  # noqa: BLE001
+        return out
+    for p in pids:
+        try:
+            rss = int(next(l for l in (p / "status").read_text().splitlines() if l.startswith("VmRSS")).split()[1])
+            cmd = (p / "cmdline").read_bytes().decode("utf-8", "replace").replace("\x00", " ").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if rss < 1_000_000:  # under ~1 GB
+            continue
+        kind = "other"
+        low = cmd.lower()
+        if "xenithium-server" in low:
+            kind = "engine"
+        else:
+            for k, (needle, label) in RAM_HOLDERS.items():
+                if needle.lower() in low:
+                    kind = k
+                    break
+        out.append({"pid": int(p.name), "kind": kind, "rss_gb": round(rss / 1e6, 2),
+                    "cmd": cmd[:120], "stoppable": kind != "engine"})
+    out.sort(key=lambda d: -d["rss_gb"])
+    return out[:12]
+
+
+def stop_holders(pids: list[int]) -> dict:
+    stopped = []
+    for pid in pids:
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+            stopped.append(int(pid))
+        except Exception:  # noqa: BLE001
+            pass
+    time.sleep(2)
+    return {"ok": True, "stopped": stopped}
+
+
+# ---------------------------------------------------------------- model delete (parity)
+
+def delete_plan() -> dict:
+    if unit_active() or port_open(settings()["port"]):
+        return {"ok": False, "message": "refusing while the server is up"}
+    M = cur_model()
+    if not M.is_dir():
+        return {"ok": False, "message": f"no model at {M}"}
+    files = [f for f in M.rglob("*") if f.is_file()]
+    return {"ok": True, "path": str(M), "files": len(files),
+            "gb": round(sum(f.stat().st_size for f in files) / 1e9, 2),
+            "note": "re-download if this goes wrong"}
+
+
+def delete_model() -> dict:
+    plan = delete_plan()
+    if not plan.get("ok"):
+        return plan
+    shutil.rmtree(cur_model())
+    return {"ok": True, "message": f"removed {plan['path']}"}
+
+
+# ---------------------------------------------------------------- quick test (parity: Quick Launch)
+
+def quick_test(body: dict) -> dict:
+    s = settings()
+    port = int(s["port"])
+    prompt = str(body.get("prompt") or "").strip()
+    if not prompt:
+        return {"ok": False, "message": "empty prompt"}
+    req = {"model": "qwen4-35b-a3b",
+           "messages": [{"role": "user", "content": prompt}],
+           "max_tokens": int(body.get("max_tokens") or 512),
+           "temperature": float(body.get("temperature") or 0.6), "stream": False}
+    if str(body.get("system") or "").strip():
+        req["messages"].insert(0, {"role": "system", "content": body["system"]})
+    data = json.dumps(req).encode()
+    t0 = time.time()
+    try:
+        r = urllib.request.urlopen(
+            urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=data,
+                                   headers={"Content-Type": "application/json"}),
+            timeout=int(body.get("timeout") or 300))
+        out = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": str(e)}
+    wall = time.time() - t0
+    usage = out.get("usage", {})
+    comp = usage.get("completion_tokens") or 0
+    msg = ((out.get("choices") or [{}])[0].get("message") or {})
+    return {"ok": True, "wall_s": round(wall, 2), "completion_tokens": comp,
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "tok_s": round(comp / wall, 1) if wall > 0 and comp else None,
+            "finish": (out.get("choices") or [{}])[0].get("finish_reason"),
+            "text": msg.get("content", ""),
+            "reasoning_chars": len(msg.get("reasoning_content") or "")}
+
+
+# ---------------------------------------------------------------- http
+
+def build_id() -> str:
+    try:
+        return hashlib.sha256((ROOT / "index.html").read_bytes()).hexdigest()[:12]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def flags_db() -> dict:
+    try:
+        return json.loads(FLAGS_DB.read_text())
+    except Exception:  # noqa: BLE001
+        return {"flags": [], "error": "flags_db.json missing - run build_flags_db.py"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # quiet
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj).encode())
+
+    def do_GET(self):
+        parts = urllib.parse.urlsplit(self.path)
+        path = parts.path
+        q = urllib.parse.parse_qs(parts.query)
+        if path in ("/", "/index.html"):
+            self._send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path == "/b-line-256.png":
+            p = ROOT / "b-line-256.png"
+            if p.is_file():
+                self._send(200, p.read_bytes(), "image/png")
+                return
+        if path == "/api/state":
+            self._json({"app": APP_VERSION, "build_id": build_id(), "settings": settings(),
+                        "model": model_status(), "models": discover_models(),
+                        "model_selected": str(cur_model()),
+                        "engine": engine_info(), "builds": builds_info(),
+                        "system": system_info(), "server": server_state(),
+                        "presets": load_presets(), "deleted_builtins": deleted_builtins_list(),
+                        "cmd": cmd_preview(settings()), "env": env_overrides(settings())})
+            return
+        if path == "/api/flags":
+            self._json({**flags_db(), "overrides": settings().get("overrides", {})})
+            return
+        if path == "/api/log":
+            self._json({"log": tail_file(SERVE_LOG, int(q.get("n", ["120"])[0]))})
+            return
+        if path == "/api/launcher-log":
+            self._json({"log": tail_file(LAUNCHER_LOG, int(q.get("n", ["80"])[0]))})
+            return
+        if path == "/api/stats":
+            self._json({"log": stats_from_log(), "server": server_state()})
+            return
+        if path == "/api/freeram":
+            self._json({"holders": ram_holders(), "available_gb": system_info().get("ram_avail_gb")})
+            return
+        if path == "/api/model-delete-plan":
+            self._json(delete_plan())
+            return
+        if path == "/api/last-launch":
+            ll = last_launch()
+            if ll:
+                s = dict(ll.get("settings") or {})
+                ov = s.pop("overrides", None) or {}
+                self._json({"ok": True, "settings": s, "overrides": ov,
+                            "cmd": ll.get("cmd", ""), "ts": ll.get("ts")})
+            else:
+                self._json({"ok": False, "message": "no launch recorded yet - launch once first"})
+            return
+        if path == "/api/live-launch":
+            lv = live_launch()
+            if lv:
+                self._json({"ok": True, **lv})
+            else:
+                self._json({"ok": False, "message": f"{UNIT} is not running"})
+            return
+        self.send_error(404)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+        s = settings()
+        if path == "/api/launch":
+            merged = {**s, **{k: v for k, v in body.items() if k != "overrides"}}
+            if "overrides" in body:
+                merged["overrides"] = {**(s.get("overrides") or {}), **body["overrides"]}
+            self._json(launch(merged))
+        elif path == "/api/stop":
+            self._json(stop())
+        elif path == "/api/restart":
+            st = stop()
+            out = launch(s)
+            out["stop"] = st
+            self._json(out)
+        elif path == "/api/rebuild":
+            self._json(rebuild())
+        elif path == "/api/settings":
+            self._json({"ok": True, "settings": save_settings(body)})
+        elif path == "/api/overrides":
+            cur = settings()
+            ov = dict(cur.get("overrides") or {})
+            if body.get("clear"):
+                ov = {}
+            for k, v in (body.get("overrides") or {}).items():
+                if v in ("", None):
+                    ov.pop(k, None)
+                else:
+                    ov[k] = v
+            cur["overrides"] = ov
+            CONFIG.write_text(json.dumps(cur, indent=1))
+            self._json({"ok": True, "overrides": ov, "cmd": cmd_preview(cur)})
+        elif path == "/api/presets/save":
+            user = []
+            try:
+                user = json.loads(PRESETS.read_text())
+            except Exception:  # noqa: BLE001
+                pass
+            name = str(body.get("name") or "").strip()
+            if not name:
+                self._json({"ok": False, "message": "name required"})
+                return
+            user = [p for p in user if p.get("name") != name]
+            user.append({"name": name, "settings": body.get("settings") or {},
+                         "overrides": body.get("overrides") or {},
+                         "sub": body.get("sub") or ""})
+            PRESETS.write_text(json.dumps(user, indent=1))
+            self._json({"ok": True, "presets": load_presets()})
+        elif path == "/api/presets/delete":
+            user = []
+            try:
+                user = json.loads(PRESETS.read_text())
+            except Exception:  # noqa: BLE001
+                pass
+            name = body.get("name")
+            PRESETS.write_text(json.dumps([p for p in user if p.get("name") != name], indent=1))
+            self._json({"ok": True, "presets": load_presets()})
+        elif path == "/api/builtins/delete":
+            cur = deleted_builtins_list()
+            name = body.get("name")
+            if name and name not in cur:
+                cur.append(name)
+                DELETED_BUILTINS.write_text(json.dumps(cur))
+            self._json({"ok": True, "deleted": cur, "presets": load_presets()})
+        elif path == "/api/builtins/restore":
+            DELETED_BUILTINS.write_text("[]")
+            self._json({"ok": True, "deleted": [], "presets": load_presets()})
+        elif path == "/api/freeram/stop":
+            self._json(stop_holders(body.get("pids") or []))
+        elif path == "/api/delete-model":
+            self._json(delete_model())
+        elif path == "/api/quicktest":
+            self._json(quick_test(body))
+        else:
+            self.send_error(404)
+
+
+if __name__ == "__main__":
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print(f"[b-line-launcher] http://127.0.0.1:{PORT}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    sys.exit(0)

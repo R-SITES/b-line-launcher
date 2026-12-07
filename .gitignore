@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
+
+# Runtime state (the launcher writes these next to itself; never commit them)
+config.json
+config.json.bak-*
+presets.json
+presets.json.bak-*
+deleted-builtins.json
+last-launch.json
+
+# Logs
+nohup.out
+*.log
+launcher.out
+
+# Local version archive
+Checkpoints/
+
+# Compiled VRAM helper (built from vram-state.c)
+/vram-state
+
+# Backups
+*.bak-*

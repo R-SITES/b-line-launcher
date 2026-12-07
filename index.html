@@ -1,0 +1,963 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>B-Line Launcher</title>
+<link rel="icon" href="b-line-256.png">
+<style>
+:root{
+  --bg:#0d1117; --surface:#161b22; --surface2:#1c2129; --border:#30363d;
+  --text:#e6edf3; --text-dim:#8b949e; --accent:#58a6ff;
+  --green:#3fb950; --red:#f85149; --orange:#d29922; --purple:#bc8cff;
+}
+*{box-sizing:border-box}
+body{margin:0; background:var(--bg); color:var(--text);
+  font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Ubuntu,sans-serif;}
+header{display:flex; align-items:center; gap:12px; padding:10px 16px;
+  background:var(--surface); border-bottom:1px solid var(--border);
+  position:sticky; top:0; z-index:5;}
+header img{width:34px; height:34px; border-radius:7px}
+h1{font-size:15px; margin:0; font-weight:600; letter-spacing:.2px}
+.appver{font-size:11px;font-weight:500;color:var(--text-dim);letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.spacer{flex:1}
+.pill{font-size:11px; padding:3px 10px; border-radius:10px;
+  border:1px solid var(--border); background:var(--surface2); color:var(--text-dim);}
+.pill.up{color:var(--green); border-color:rgba(63,185,80,.4); background:rgba(63,185,80,.12)}
+.pill.down{color:var(--red); border-color:rgba(248,81,73,.35); background:rgba(248,81,73,.10)}
+.pill.busy{color:var(--orange); border-color:rgba(210,153,34,.4); background:rgba(210,153,34,.12)}
+.build-select{font-size:12px; background:var(--surface2); color:var(--text);
+  border:1px solid var(--border); border-radius:10px; padding:3px 8px;
+  font-family:inherit; cursor:pointer; max-width:360px;}
+#tokPill{display:inline-flex; gap:9px; align-items:baseline; font-variant-numeric:tabular-nums; padding:5px 11px}
+#tokPill .lbl{color:var(--text-dim); font-size:9.5px; letter-spacing:.16em; text-transform:uppercase}
+#tokPill .num{color:var(--accent); font-weight:700; font-size:12.5px;
+  font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+#tokPill .sub{color:var(--text-dim); font-size:10.5px;
+  font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+main{display:flex; gap:16px; padding:16px; align-items:flex-start; flex-wrap:wrap}
+.col{display:flex; flex-direction:column; gap:16px}
+.left{flex:0 1 430px; min-width:350px}
+.mid{flex:1 1 480px; min-width:360px}
+.right{flex:0 1 400px; min-width:320px}
+.panel{background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:12px 14px}
+.panel h2{font-size:11px; text-transform:uppercase; letter-spacing:.8px;
+  color:var(--text-dim); margin:0 0 10px; font-weight:600;}
+.h2btn{float:right; margin-top:-3px; padding:2px 8px; font-size:10px; font-weight:600;
+  text-transform:none; letter-spacing:normal; border-radius:5px;}
+.row{display:flex; align-items:center; gap:10px; margin-bottom:7px}
+.row label{flex:0 0 150px; color:var(--text-dim); font-size:12px}
+.row input[type=text],.row input[type=number],.row select{
+  flex:1; background:var(--bg); color:var(--text); border:1px solid var(--border);
+  border-radius:5px; padding:5px 8px; font:inherit; font-size:12px;}
+.row input:focus,.row select:focus{outline:none; border-color:var(--accent)}
+.ctx-pills{margin:-4px 0 9px 150px; gap:6px}
+.ctx-pills button{padding:3px 11px; font-size:11px; border-radius:9px; color:var(--text-dim); background:var(--surface2)}
+.ctx-pills button:hover{color:var(--text); border-color:var(--orange)}
+.ctx-pills button.on{color:var(--orange); border-color:rgba(210,153,34,.55); background:rgba(210,153,34,.14)}
+.buttons{display:flex; gap:8px; flex-wrap:wrap; margin-top:12px}
+button{border:1px solid var(--border); background:var(--surface2); color:var(--text);
+  padding:7px 14px; border-radius:6px; cursor:pointer; font:inherit; font-weight:600; font-size:12px;}
+button:hover{border-color:var(--accent)}
+button:not(:disabled):active{transform:translateY(1px); filter:brightness(1.3)}
+#launchBtn{background:rgba(63,185,80,.14); border-color:rgba(63,185,80,.45); color:var(--green)}
+#launchBtn:hover{background:rgba(63,185,80,.26); border-color:rgba(63,185,80,.8)}
+#stopBtn{background:rgba(248,81,73,.12); border-color:rgba(248,81,73,.4); color:var(--red)}
+#stopBtn:hover{background:rgba(248,81,73,.24); border-color:rgba(248,81,73,.75)}
+.quicklaunch-btn{background:rgba(210,153,34,.2); border-color:var(--orange); color:var(--orange)}
+.free-vram-btn{background:rgba(63,185,80,.12); border-color:rgba(63,185,80,.45); color:var(--green)}
+button:disabled{opacity:.45; cursor:not-allowed}
+.launch-wrap{position:relative; display:inline-block}
+.launch-chev{font-size:9px; opacity:.8}
+.launch-menu{display:none; position:absolute; left:0; top:100%; z-index:60; margin-top:4px;
+  min-width:264px; background:var(--surface2); border:1px solid var(--border); border-radius:8px;
+  box-shadow:0 8px 24px rgba(0,0,0,.45); padding:5px;}
+.launch-menu::before{content:''; position:absolute; left:0; right:0; top:-5px; height:5px}
+.launch-wrap:hover .launch-menu{display:block}
+.lm-item{display:flex; flex-direction:column; gap:1px; padding:7px 9px; border-radius:6px; cursor:pointer}
+.lm-item:hover{background:var(--surface)}
+.lm-item b{font-size:12px; color:var(--text)}
+.lm-item .lm-sub{font-size:10px; color:var(--text-dim)}
+pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radius:6px;
+  padding:9px 11px; font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+  color:var(--text-dim); white-space:pre-wrap; word-break:break-word; max-height:340px; overflow:auto;}
+.kv{display:grid; grid-template-columns:auto 1fr; gap:5px 14px; font-size:12px}
+.kv div:nth-child(odd){color:var(--text-dim)}
+.kv b{color:var(--text); font-weight:600; font-variant-numeric:tabular-nums}
+.note{font-size:11px; color:var(--text-dim); margin-top:8px}
+.warn{color:var(--orange)}
+.bad{color:var(--red)} .ok{color:var(--green)}
+.hw{display:flex; flex-direction:column; gap:13px; font-size:12px}
+.hw-metric{display:flex; flex-direction:column; gap:5px}
+.hw-top{display:flex; align-items:baseline; gap:8px}
+.hw-lbl{color:var(--text-dim); font-size:10px; font-weight:600; letter-spacing:.09em; text-transform:uppercase}
+.hw-val{margin-left:auto; color:var(--text); white-space:nowrap; font-variant-numeric:tabular-nums; font-size:11.5px}
+.hw-pct{font-variant-numeric:tabular-nums; font-weight:700; font-size:11px; min-width:34px; text-align:right}
+.hw-pct.ok{color:var(--green)} .hw-pct.warn{color:var(--orange)} .hw-pct.crit{color:var(--red)}
+.hw-track{height:10px; background:var(--bg); border:1px solid var(--border); border-radius:999px;
+  overflow:hidden; box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
+.hw-fill{display:block; height:100%; border-radius:999px; transition:width .6s cubic-bezier(.4,0,.2,1)}
+.hw-fill.ok{background:linear-gradient(90deg,#2ea043,#4ac26b); box-shadow:0 0 8px rgba(63,185,80,.45)}
+.hw-fill.warn{background:linear-gradient(90deg,#bb8009,#e3b341); box-shadow:0 0 8px rgba(210,153,34,.5)}
+.hw-fill.crit{background:linear-gradient(90deg,#da3633,#ff7b72); box-shadow:0 0 9px rgba(248,81,73,.55)}
+.hw-gpu{display:flex; flex-direction:column; gap:2px; padding-top:2px; border-top:1px solid var(--border)}
+.hw-gpu .g1{color:var(--text); font-size:11.5px}
+.hw-gpu .g2{color:var(--text-dim); font-size:10.5px}
+.models .m{border:1px solid var(--border); border-radius:6px; padding:9px 11px;
+  margin-bottom:8px; background:var(--surface2); position:relative;}
+.models .m.sel{border-color:var(--accent); background:rgba(88,166,255,.07)}
+.models .m .name{font-weight:600; padding-right:24px}
+.models .m .meta{font-size:11px; color:var(--text-dim); margin-top:3px}
+.models .m .line{display:flex; justify-content:space-between; font-size:11.5px; padding:2px 0}
+.models .mdel{position:absolute; top:6px; right:8px; font-size:13px; line-height:1;
+  padding:3px 6px; border-radius:4px; cursor:pointer; user-select:none;
+  color:#8b1f1f; background:rgba(139,31,31,.14); border:1px solid rgba(139,31,31,.40);}
+.models .mdel:hover{color:#ff6b5e; background:rgba(248,81,73,.24); border-color:var(--red)}
+.pills-bar{display:flex; align-items:center; gap:6px}
+.scroll-arrow{background:var(--surface2); border:1px solid var(--border); color:var(--text-dim);
+  border-radius:5px; cursor:pointer; font-size:11px; line-height:1; padding:5px 7px; flex-shrink:0;}
+.scroll-arrow:hover{border-color:var(--accent); color:var(--text)}
+.pills-scroll-container{flex:1; min-width:0; display:flex; gap:6px; overflow-x:auto; padding:2px 0; scroll-behavior:smooth}
+.pills-scroll-container::-webkit-scrollbar{height:5px}
+.pills-scroll-container::-webkit-scrollbar-thumb{background:var(--border); border-radius:3px}
+.launch-pill{background:var(--surface2); border:1px solid var(--border); border-radius:12px;
+  padding:5px 8px 5px 11px; font-size:11px; color:var(--text-dim); cursor:pointer;
+  display:inline-flex; align-items:center; gap:8px; flex-shrink:0; max-width:330px;}
+.launch-pill .nm{display:block; color:var(--text); font-weight:600; line-height:1.25;
+  white-space:normal; overflow-wrap:anywhere}
+.launch-pill .pill-body{display:flex; flex-direction:column; gap:2px; min-width:0}
+.launch-pill:hover{border-color:var(--accent); color:var(--text)}
+.launch-pill.active{border-color:var(--accent); background:rgba(88,166,255,.12); color:var(--text);
+  box-shadow:0 0 6px rgba(88,166,255,.35)}
+.launch-pill.builtin{border-color:rgba(210,153,34,.5); background:rgba(210,153,34,.10)}
+.launch-pill.builtin .nm{color:var(--orange); font-weight:600}
+.launch-pill.builtin.active{background:rgba(210,153,34,.22); box-shadow:0 0 6px rgba(210,153,34,.45)}
+.launch-pill .pill-kind{color:var(--text-dim); font-size:9px; border:1px solid var(--border); border-radius:6px; padding:0 4px}
+.launch-pill .x{color:var(--text-dim); cursor:pointer; font-size:12px}
+.launch-pill .x:hover{color:var(--red)}
+.cmd-split{display:flex; gap:12px; align-items:flex-start}
+.cmd-half{flex:1; min-width:0}
+.cmd-lbl{font-size:11px; color:var(--text-dim); margin-bottom:5px}
+.cmd-half pre{max-height:190px}
+.flags-search{width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border);
+  border-radius:5px; padding:5px 8px; font:inherit; font-size:12px; margin-bottom:8px;}
+/* tabbed flags (llama-launcher pattern) */
+.flags-tabs-bar{display:flex; gap:2px; overflow-x:auto; scrollbar-width:none; -ms-overflow-style:none;
+  border-bottom:1px solid var(--border); margin-bottom:8px;}
+.flags-tabs-bar::-webkit-scrollbar{display:none}
+.flag-tab-btn{padding:4px 12px; font-size:11px; font-weight:600; font-family:inherit;
+  background:var(--surface2); border:1px solid var(--border); border-bottom:none;
+  color:var(--text-dim); cursor:pointer; white-space:nowrap;
+  border-radius:6px 6px 0 0; transition:all .15s; margin-bottom:-1px;}
+.flag-tab-btn:hover{color:var(--text); border-color:var(--accent)}
+.flag-tab-btn.active{color:#fff; background:var(--accent); border-color:var(--accent);
+  box-shadow:0 0 8px rgba(88,166,255,.3)}
+.flag-tab-btn.dim{opacity:.35}
+.flag-tab-btn.hit{color:var(--accent); opacity:1}
+.tab-count{display:inline-block; min-width:13px; padding:0 2px; margin-left:5px;
+  font-size:9px; font-weight:700; line-height:13px; text-align:center; vertical-align:1px;
+  background:var(--accent); color:#fff; border-radius:2px}
+.core-note{font-size:11px; color:var(--text-dim); margin:2px 0 8px}
+.core-group{margin-bottom:10px}
+#coreTab{max-height:320px; overflow-y:auto}
+.core-group .glabel{font-size:10px; letter-spacing:.06em; text-transform:uppercase;
+  color:var(--text-dim); margin-bottom:4px}
+.flags-list{max-height:380px; overflow-y:auto; display:flex; flex-direction:column; gap:3px}
+.flag-row{display:flex; align-items:center; gap:8px; padding:3px 6px; border-radius:5px; border:1px solid transparent; flex-wrap:wrap}
+.flag-row:hover{border-color:var(--border)}
+.flag-row.on{background:rgba(88,166,255,.08); border-color:rgba(88,166,255,.30)}
+.flag-row.owned{background:rgba(139,148,158,.06)}
+.flag-row input[type=checkbox]{accent-color:var(--accent); flex-shrink:0}
+.flag-row.owned input[type=checkbox]{opacity:.5}
+.flag-name{font:11px ui-monospace,Menlo,monospace; flex:0 0 210px; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; color:var(--text-dim);}
+.flag-row.on .flag-name{color:var(--accent)}
+.flag-val{flex:1; min-width:120px; background:var(--bg); color:var(--text); border:1px solid var(--border);
+  border-radius:4px; padding:2px 6px; font:11px ui-monospace,Menlo,monospace;}
+.flag-badge{font-size:9px; letter-spacing:.05em; text-transform:uppercase; color:var(--text-dim);
+  border:1px solid var(--border); border-radius:4px; padding:1px 4px; margin-left:6px; flex:0 0 auto;}
+.flag-help{flex-basis:100%; font-size:10.5px; color:var(--text-dim); padding:2px 0 2px 26px;
+  white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.45}
+.modal-overlay{display:none; position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:50;
+  align-items:center; justify-content:center;}
+.modal-overlay.show{display:flex}
+.modal{background:var(--surface); border:1px solid var(--border); border-radius:10px;
+  width:780px; max-width:92vw; max-height:88vh; overflow:auto;}
+.modal-header{display:flex; align-items:center; padding:12px 16px; border-bottom:1px solid var(--border);}
+.modal-header h2{font-size:14px; margin:0; color:var(--text); text-transform:none; letter-spacing:0}
+.modal-close{margin-left:auto; background:none; border:none; color:var(--text-dim);
+  font-size:18px; cursor:pointer; line-height:1; padding:2px 6px;}
+.modal-close:hover{color:var(--text)}
+.modal-body{padding:16px}
+.modal-footer{display:flex; gap:8px; justify-content:flex-end; padding:12px 16px;
+  border-top:1px solid var(--border); align-items:center;}
+#quickTestInput{width:100%; min-height:110px; background:var(--bg); color:var(--text);
+  border:1px solid var(--border); border-radius:6px; padding:11px;
+  font:12px/1.55 ui-monospace,Menlo,monospace; white-space:pre; resize:vertical;}
+.ql-cancel-btn{background:transparent; border-color:var(--border); color:var(--text-dim)}
+.danger-btn{background:rgba(248,81,73,.12); border-color:rgba(248,81,73,.4); color:var(--red)}
+.danger-btn:hover{border-color:var(--red)}
+#qtError{color:var(--red); font-size:12px; margin-right:auto; display:none}
+#qtError.show{display:block}
+.holder-row{display:flex; align-items:center; gap:10px; padding:5px 6px; border-bottom:1px solid var(--border); font-size:12px}
+.holder-row:last-child{border-bottom:none}
+.holder-row .cmd{flex:1; color:var(--text-dim); font-family:ui-monospace,Menlo,monospace;
+  font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#toast{position:fixed; right:18px; bottom:18px; z-index:60; max-width:440px;
+  background:var(--surface); border:1px solid var(--border); border-left:3px solid var(--green);
+  border-radius:8px; padding:11px 14px; font-size:12px; color:var(--text);
+  box-shadow:0 6px 24px rgba(0,0,0,.45); display:none;}
+#toast.show{display:block}
+#toast.err{border-left-color:var(--red)}
+#toast .t{font-weight:600; margin-bottom:3px}
+#staleBar{position:fixed; left:50%; transform:translateX(-50%); top:0; z-index:80;
+  background:rgba(210,153,34,.96); color:#1a1205; font-size:12px; font-weight:600;
+  padding:7px 16px; border-radius:0 0 8px 8px; cursor:pointer;
+  box-shadow:0 4px 18px rgba(0,0,0,.45); display:none;}
+#staleBar.show{display:block}
+::-webkit-scrollbar{width:6px; height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border); border-radius:3px}
+::-webkit-scrollbar-thumb:hover{background:var(--text-dim)}
+*{scrollbar-width:thin; scrollbar-color:var(--border) transparent}
+</style>
+</head>
+<body>
+<div id="staleBar" onclick="location.reload()">index.html changed on disk — reload this tab</div>
+<header>
+  <img src="b-line-256.png" alt="">
+  <h1>B-Line Launcher</h1>
+  <span class="pill" id="enginePill">engine …</span>
+  <span class="pill" id="serverPill">server down</span>
+  <div class="spacer"></div>
+  <select id="buildSelect" class="build-select" title="engine build"></select>
+  <select id="modelSelect" class="build-select" title="model / engine"></select>
+  <span class="pill" id="tokPill" title="cumulative since server start">—</span>
+  <span class="appver" id="appVer">2.0.0</span>
+</header>
+
+<main>
+  <div class="col left">
+    <div class="panel">
+      <h2>Hardware</h2>
+      <div class="hw" id="hw"></div>
+      <div class="note" id="gpuLine"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Launch</h2>
+      <div class="buttons">
+        <button id="freeRamBtn" class="free-vram-btn" onclick="openFreeRam()">Free RAM</button>
+        <span class="launch-wrap">
+          <button id="launchBtn">Launch <span class="launch-chev">▾</span></button>
+          <span class="launch-menu">
+            <span class="lm-item" onclick="launchWith(null)"><b>Launch</b><span class="lm-sub">with the settings above</span></span>
+            <span class="lm-item" onclick="launchWith(1)"><b>Launch with vision</b><span class="lm-sub">XEN_VISION=1</span></span>
+            <span class="lm-item" onclick="launchWith(0)"><b>Launch without vision</b><span class="lm-sub">XEN_VISION=0, more KV room</span></span>
+          </span>
+        </span>
+        <button id="stopBtn" onclick="doAction('stop')">Stop</button>
+        <button id="restartBtn" onclick="doAction('restart')">Restart</button>
+        <button class="quicklaunch-btn" onclick="openQuickTest()">⚡ Quick Test</button>
+        <button onclick="load()">Refresh</button>
+        <button onclick="openStats()">Stats</button>
+      </div>
+      <div class="note">Launch runs <code>systemd-run --user</code> as <b>bline-serve</b> with
+        MemoryMax=infinity. Stop is <code>systemctl --user stop bline-serve</code>.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Model <button class="h2btn" onclick="load()">Refresh</button></h2>
+      <div class="models" id="models"></div>
+      <div class="note" id="modelNote"></div>
+    </div>
+  </div>
+
+  <div class="col mid">
+    <div class="panel">
+      <h2>Presets <button class="h2btn" onclick="savePreset()">+ Save current</button></h2>
+      <div class="pills-bar">
+        <button class="scroll-arrow" onclick="scrollPills(-1)">◀</button>
+        <div class="pills-scroll-container" id="pillsContainer"></div>
+        <button class="scroll-arrow" onclick="scrollPills(1)">▶</button>
+      </div>
+      <div class="note" id="presetNote">A preset snapshots the settings <b>and every ticked flag</b>.
+        <span id="builtinRestore" style="display:none">built-ins hidden in this browser —
+        <a href="#" onclick="restoreBuiltins(); return false;" style="color:var(--accent)">restore built-ins</a></span></div>
+    </div>
+
+    <div class="panel">
+      <h2>Command
+        <button class="h2btn" onclick="loadLastLaunch()">Load Last Launch</button>
+        <button class="h2btn" onclick="loadLiveLaunch()">Load Live Launch</button>
+        <button class="h2btn" onclick="copyCmd()">Copy</button></h2>
+      <div class="cmd-split">
+        <div class="cmd-half">
+          <div class="cmd-lbl">command</div>
+          <pre id="cmdOut">—</pre>
+        </div>
+        <div class="cmd-half">
+          <div class="cmd-lbl">env overrides <span id="envFile" style="opacity:.8"></span></div>
+          <pre id="envOut">—</pre>
+        </div>
+      </div>
+      <div class="note">What Launch will run. serve-1card.sh writes the model env file it reads.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Flags <span id="flagCount" style="float:right;font-weight:400;text-transform:none"></span></h2>
+      <div class="flags-tabs-bar" id="flagsTabsBar"></div>
+      <input class="flags-search" id="flagSearch" placeholder="filter flags…" oninput="renderFlags()">
+      <div class="core-group" id="coreTab" style="display:none">
+        <div class="core-note">Launch settings — saved to the launcher config and used by Launch.
+          The grey XEN_* rows in the other tabs mirror these.</div>
+        <div id="coreRows"></div>
+      </div>
+      <div class="flags-list" id="flagList"></div>
+      <div class="note">Tick a setting to override it — the override goes on the launch line and wins.
+        Grey rows are already set in the Core tab.</div>
+    </div>
+  </div>
+
+  <div class="col right">
+    <div class="panel">
+      <h2>Live</h2>
+      <div class="kv" id="live"></div>
+      <pre id="engineLog" style="margin-top:10px">—</pre>
+    </div>
+    <div class="panel">
+      <h2>Launcher log <button class="h2btn" onclick="loadLauncherLog()">Refresh</button></h2>
+      <pre id="launcherLog">—</pre>
+    </div>
+  </div>
+</main>
+
+<div class="modal-overlay" id="quickTestModal">
+  <div class="modal">
+    <div class="modal-header"><h2>⚡ Quick Test</h2>
+      <button class="modal-close" onclick="closeModal('quickTestModal')">✕</button></div>
+    <div class="modal-body">
+      <textarea id="quickTestInput" spellcheck="false" placeholder="prompt to send to the live server"></textarea>
+      <div class="row" style="margin-top:10px"><label>max tokens</label><input type="number" id="qtMax" value="512"></div>
+      <div class="row"><label>temperature</label><input type="number" step="0.05" id="qtTemp" value="0.6"></div>
+      <pre id="qtOut" style="margin-top:10px; max-height:260px">—</pre>
+    </div>
+    <div class="modal-footer">
+      <span id="qtError"></span>
+      <button class="ql-cancel-btn" onclick="closeModal('quickTestModal')">Close</button>
+      <button id="qtGo" onclick="runQuickTest()">Send</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="freeRamModal">
+  <div class="modal">
+    <div class="modal-header"><h2>Free RAM</h2>
+      <button class="modal-close" onclick="closeModal('freeRamModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="note" id="frNote"></div>
+      <div id="frList" style="margin-top:10px"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="ql-cancel-btn" onclick="closeModal('freeRamModal')">Close</button>
+      <button class="danger-btn" onclick="stopHolders()">Stop selected</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="statsModal">
+  <div class="modal">
+    <div class="modal-header"><h2>Stats</h2>
+      <button class="modal-close" onclick="closeModal('statsModal')">✕</button></div>
+    <div class="modal-body"><div class="kv" id="statsBody"></div></div>
+    <div class="modal-footer"><button class="ql-cancel-btn" onclick="closeModal('statsModal')">Close</button></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="confirmModal">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-header"><h2 id="confirmTitle">Are you sure?</h2></div>
+    <div class="modal-body"><div class="note" id="confirmBody" style="font-size:12px; line-height:1.55"></div></div>
+    <div class="modal-footer">
+      <button class="ql-cancel-btn" onclick="confirmAnswer(false)">Cancel</button>
+      <button id="confirmYes" class="danger-btn" onclick="confirmAnswer(true)">Yes</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"><div class="t" id="toastTitle"></div><div id="toastBody"></div></div>
+
+<script>
+let S = null, FLAGS = [], OVERRIDES = {}, BUILD_ID = "", LAST_CMD = "", CONFIRM_FN = null;
+const $ = id => document.getElementById(id);
+const FIELDS = ["port","host","slots","context","kv_pool","kv","reserve","prefill_chunk",
+  "sample_threads","thinking_budget","effort_raise","temperature","top_p","top_k","min_p",
+  "presence_penalty","repetition_penalty","decode_wire","vision","drafter","drafter_cut",
+  "feat_tap","step_rows","card"];
+const SETTINGS_ENVS = new Set(["XEN_SLOTS","XEN_CONTEXT","XEN_KV","XEN_VISION","XEN_RESERVE",
+  "XEN_PREFILL_CHUNK","XEN_THINKING_BUDGET","XEN_EFFORT_RAISE","XEN_DRAFTER","XEN_DRAFTER_CUT",
+  "XEN_SAMPLE_THREADS","XEN_TEMPERATURE","XEN_TOP_P","XEN_TOP_K","XEN_MIN_P",
+  "XEN_PRESENCE_PENALTY","XEN_REPETITION_PENALTY","XEN_KV_POOL_TOKENS","XEN_CARD"]);
+
+// ---------------------------------------------------------------- flags tabs
+const TABS = [
+  {id:"core", name:"Core"},
+  {id:"serving", name:"Serving"},
+  {id:"kv", name:"KV & Memory"},
+  {id:"spec", name:"Spec. Decode"},
+  {id:"sampling", name:"Sampling"},
+  {id:"vision", name:"Vision & Media"},
+  {id:"perf", name:"Engine & Perf"},
+  {id:"advanced", name:"Advanced"},
+];
+const FLAG_TAB = {
+  XEN_MODEL:"serving", XEN_MODELS_DIR:"serving", XEN_HOST:"serving", XEN_PORT:"serving",
+  XEN_SERVED_NAME:"serving", XEN_CHAT_TEMPLATE:"serving", XEN_SLOTS:"serving",
+  XEN_MAX_QUEUE:"serving", XEN_QUEUE_POLICY:"serving", XEN_QUEUE_AGING:"serving",
+  XEN_QUEUE_TIMEOUT:"serving", XEN_IDLE_TIMEOUT:"serving", XEN_LOG_INTERVAL:"serving",
+  XEN_REPORT_LAUNCH:"serving", XEN_STUB:"serving",
+  XEN_CONTEXT:"kv", XEN_KV_POOL_TOKENS:"kv", XEN_KV_LEND:"kv", XEN_KV_LEND_KEEP:"kv",
+  XEN_KV_LEND_PARK_S:"kv", XEN_KV_LEND_PRESSURE:"kv", XEN_KV_LEND_GRACE_S:"kv",
+  XEN_EXPERT_EXCHANGE:"kv", XEN_KV:"kv", XEN_KV_SPLIT:"kv", XEN_HOT:"kv", XEN_HOT_RANK:"kv",
+  XEN_MOE_CPU:"kv", XEN_MOE_CPU_THREADS:"kv", XEN_MOE_CPU_CORES:"kv", XEN_MOE_CPU_PCT:"kv",
+  XEN_MOE_CPU_MIN_COLD:"kv", XEN_MOE_CPU_MIN_ROWS:"kv", XEN_MOE_CPU_TIMEOUT_MS:"kv",
+  XEN_RESERVE:"kv", XEN_PREFIX_CACHE:"kv", XEN_PREFIX_CACHE_GIB:"kv",
+  XEN_PREFIX_MARK_MIN:"kv", XEN_PREFIX_LIVE:"kv", XEN_YARN_TIERS:"kv",
+  XEN_MTP:"spec", XEN_MTP_DEPTH:"spec", XEN_DRAFTER:"spec", XEN_DRAFTER_MODEL:"spec",
+  XEN_ADAPTIVE_DEPTH:"spec", XEN_UNEQUAL_SEGMENTS:"spec", XEN_LOOKUP:"spec",
+  XEN_CONF_ROWS:"spec", XEN_DRAFT_VOCAB:"spec", XEN_DRAFTER_DEFER:"spec",
+  XEN_DRAFTER_CUT:"spec", XEN_DRAFTER_TREE:"spec", XEN_DRAFTER_TREE_SEQS:"spec",
+  XEN_DRAFTER_TREE_NOISE:"spec", XEN_DRAFT_DEPTHS:"spec", XEN_DRAFTER_WIDE:"spec",
+  XEN_DRAFTER_TREE_WIDE:"spec", XEN_DRAFTER_MTP_FROM:"spec", XEN_DRAFTER_INT4:"spec",
+  XEN_STEP_ROWS:"spec", XEN_SEG_ROWS:"spec", XEN_LORA_ADAPTER:"spec",
+  XEN_TEMPERATURE:"sampling", XEN_TOP_P:"sampling", XEN_TOP_K:"sampling",
+  XEN_MIN_P:"sampling", XEN_PRESENCE_PENALTY:"sampling", XEN_REPETITION_PENALTY:"sampling",
+  XEN_SAMPLE_THREADS:"sampling",
+  XEN_VISION:"vision", XEN_VISION_MAX_PIXELS:"vision", XEN_VISION_IMAGES:"vision",
+  XEN_MEDIA_URLS:"vision", XEN_MEDIA_DOMAINS:"vision", XEN_MEDIA_TIMEOUT:"vision",
+  XEN_VISION_FFMPEG:"vision", XEN_VIDEO_MAX_PIXELS:"vision", XEN_VIDEO_FPS:"vision",
+  XEN_GRAPHS:"perf", XEN_PREFILL_CHUNK:"perf", XEN_PREFILL_STALL_MS:"perf",
+  XEN_PREFILL_MOE:"perf", XEN_PREFILL_DENSE:"perf", XEN_DECODE_MOE:"perf",
+  XEN_GDN_W4:"perf", XEN_PREFILL_COLD_STAGE:"perf", XEN_PREFILL_FETCH:"perf",
+  XEN_PREFILL_GRAPHS:"perf", XEN_PREFILL_PART_MS:"perf", XEN_PREFILL_MERGE:"perf",
+  XEN_WIRE:"perf", XEN_PREFILL_WIRE:"perf", XEN_TP:"perf", XEN_CARD:"perf",
+  XEN_Q38_TP:"perf", XEN_Q38_CARD:"perf", XEN_EMU_CARD:"perf", XEN_W4_ITEMS:"perf",
+  XEN_ATTN_SELECT:"perf", XEN_SELECT_HEADS:"perf", XEN_PREFILL_SELECT:"perf",
+  XEN_DECODE_ATTN:"perf", XEN_PREFILL_ATTN:"perf", XEN_DECODE_W4:"perf",
+  XEN_PREFILL_W4:"perf", XEN_PREFILL_GEMM:"perf", XEN_ATTN_TAIL:"perf",
+  XEN_PREFILL_GEMM_ROWS:"perf", XEN_PREFILL_SHORT:"perf", XEN_PREFILL_A8_KEEP:"perf",
+  XEN_PREFILL_A8_BODY:"perf", XEN_LM_HEAD:"perf", XEN_LM_HEAD_TILES:"perf",
+  XEN_DRAFT_HEAD:"perf", XEN_WARMUP:"perf",
+};
+// Core tab rows: the old Launch settings inputs, in their original order.
+// [id, label, type, attrs, placeholder, title, options]
+const CORE_ROWS = [
+  ["context","context","number"],
+  ["__ctxpills","","pills"],
+  ["kv_pool","kv pool tokens","text"],
+  ["__kvpills","","pills"],
+  ["port","api port","number"],
+  ["host","host","text"],
+  ["slots","slots","number"],
+  ["reserve","reserve GiB","text"],
+  ["prefill_chunk","prefill chunk","number"],
+  ["sample_threads","sample threads","number"],
+  ["thinking_budget","thinking budget","number"],
+  ["effort_raise","effort raise","number",null,null,
+   "1 = a client's high / max / ultra render as xhigh, minimal as low (Qwen3.8 knows only xhigh / medium / low)"],
+  ["temperature","temperature","number",'step="0.05" min="0" max="2"',"engine default"],
+  ["top_p","top-p","number",'step="0.01" min="0" max="1"',"engine default"],
+  ["top_k","top-k","number",'step="1" min="0"',"engine default"],
+  ["min_p","min-p","number",'step="0.01" min="0" max="1"',"engine default"],
+  ["presence_penalty","presence penalty","number",'step="0.01"',"engine default"],
+  ["repetition_penalty","repetition penalty","number",'step="0.01"',"engine default"],
+  ["kv","kv precision","select",null,null,null,["int8-v4","int8","int8-v4h","bf16"]],
+  ["decode_wire","decode wire","select",null,null,null,["bf16","auto","fp32","int8"]],
+  ["vision","vision","number",null,null,"1 on, 0 off"],
+  ["drafter","drafter","number",null,null,"1 DFlash2 on, 0 plain decode"],
+  ["drafter_cut","drafter cut","text"],
+  ["feat_tap","feat tap","number"],
+  ["step_rows","step rows","number"],
+  ["card","card","number"],
+];
+let CURRENT_TAB = "core";
+
+function coreRowHtml(r){
+  const [id, label, type, attrs, ph, title, opts] = r;
+  if (type === "pills") {
+    const pills = id === "__ctxpills"
+      ? `<div class="row ctx-pills" id="ctxPills">
+          <button type="button" data-ctx="262144">262K</button>
+          <button type="button" data-ctx="524288">500K</button>
+          <button type="button" data-ctx="1048576">1M</button></div>`
+      : `<div class="row ctx-pills" id="kvPills">
+          <button type="button" data-kv="auto">auto</button>
+          <button type="button" data-kv="262144">262K</button>
+          <button type="button" data-kv="524288">500K</button>
+          <button type="button" data-kv="1048576">1M</button></div>`;
+    return pills;
+  }
+  const t = title ? ` title="${title}"` : "";
+  let input;
+  if (type === "select") {
+    input = `<select id="${id}"${attrs ? " " + attrs : ""}>${opts.map(o=>`<option value="${o}">${o}</option>`).join("")}</select>`;
+  } else {
+    input = `<input type="${type}" id="${id}"${attrs ? " " + attrs : ""}${ph ? ` placeholder="${ph}"` : ""}${t}>`;
+  }
+  return `<div class="row" data-core="${id}"><label>${label}</label>${input}</div>`;
+}
+function buildCoreTab(){
+  $("coreRows").innerHTML = CORE_ROWS.map(coreRowHtml).join("");
+  // re-wire: change -> saveSettings, pills -> set value + save
+  FIELDS.forEach(k=>{ const el = $(k); if (el) el.addEventListener("change", saveSettings); });
+  document.querySelectorAll("#ctxPills button").forEach(b=>b.addEventListener("click", async ()=>{
+    $("context").value = b.dataset.ctx; await saveSettings(); fill(S.settings);
+  }));
+  document.querySelectorAll("#kvPills button").forEach(b=>b.addEventListener("click", async ()=>{
+    $("kv_pool").value = b.dataset.kv; await saveSettings(); fill(S.settings);
+  }));
+}
+function tabActiveCount(id){
+  return FLAGS.filter(f=>(FLAG_TAB[f.env]||"advanced")===id
+    && (f.env in OVERRIDES) && !SETTINGS_ENVS.has(f.env)).length;
+}
+function renderTabsBar(){
+  $("flagsTabsBar").innerHTML = TABS.map(t=>{
+    const n = t.id === "core" ? 0 : tabActiveCount(t.id);
+    return `<button class="flag-tab-btn${t.id===CURRENT_TAB?" active":""}" data-tab="${t.id}"
+      onclick="switchTab('${t.id}')">${t.name}${n?`<span class="tab-count">${n}</span>`:""}</button>`;
+  }).join("");
+}
+function switchTab(id){
+  CURRENT_TAB = id;
+  $("flagSearch").value = "";
+  renderTabsBar();
+  renderFlags();
+}
+
+function toast(title, body, err){
+  const t = $("toast");
+  t.className = "show" + (err ? " err" : "");
+  $("toastTitle").textContent = title;
+  $("toastBody").textContent = body || "";
+  clearTimeout(toast._h);
+  toast._h = setTimeout(()=>{ t.className = ""; }, err ? 7000 : 3500);
+}
+function openModal(id){ $(id).classList.add("show"); }
+function closeModal(id){ $(id).classList.remove("show"); }
+async function api(path, body){
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)} : {});
+  return r.json();
+}
+function hwLevel(pct){ return pct >= 85 ? "crit" : pct >= 60 ? "warn" : "ok"; }
+function metric(label, used, total, valText){
+  const pct = total ? Math.min(100, 100*used/total) : 0;
+  const lvl = hwLevel(pct);
+  return `<div class="hw-metric">
+    <div class="hw-top"><span class="hw-lbl">${label}</span>
+      <span class="hw-val">${valText}</span>
+      <span class="hw-pct ${lvl}">${Math.round(pct)}%</span></div>
+    <div class="hw-track"><i class="hw-fill ${lvl}" style="width:${pct}%"></i></div>
+  </div>`;
+}
+function collect(){
+  const o = {};
+  FIELDS.forEach(k=>{ const el = $(k); if (el) o[k] = el.value; });
+  return o;
+}
+function fill(s){
+  if (!s) return;
+  FIELDS.forEach(k=>{ const el = $(k); if (el && document.activeElement !== el) el.value = s[k] ?? ""; });
+  document.querySelectorAll("#ctxPills button").forEach(b=>b.classList.toggle("on", b.dataset.ctx === String(s.context)));
+  document.querySelectorAll("#kvPills button").forEach(b=>b.classList.toggle("on", b.dataset.kv === String(s.kv_pool)));
+}
+async function saveSettings(){
+  const d = await api("/api/settings", collect());
+  fill(d.settings);
+  return d.settings;
+}
+
+// ---------------------------------------------------------------- render
+function render(d){
+  S = d;
+  BUILD_ID = d.build_id;
+  if (!window._seenBuild) { window._seenBuild = BUILD_ID; }
+  $("staleBar").classList.toggle("show", window._seenBuild && BUILD_ID !== window._seenBuild);
+  $("appVer").textContent = d.app;
+  $("cmdOut").textContent = d.cmd;
+  LAST_CMD = d.cmd;
+  $("envOut").textContent = (d.env || []).join("\n") || "—";
+  const e = d.engine, sv = d.server, sy = d.system, m = d.model;
+  const up = sv.port_open && sv.unit_active;
+  $("enginePill").textContent = e.built ? `engine ${e.rev || "?"} · ${e.built_mtime || ""}` : "engine: no build";
+  $("enginePill").className = "pill " + (e.built ? "up" : "down");
+  $("serverPill").textContent = up ? `${sv.model || "?"} · server up · :${sv.port}` : (sv.unit_active ? "starting…" : "server down");
+  $("serverPill").className = "pill " + (up ? "up" : sv.unit_active ? "busy" : "down");
+
+  const sel = $("buildSelect");
+  sel.innerHTML = (d.builds.list || []).map(b=>
+    `<option value="${b.name}" ${b.active?"selected":""}>${b.name} · ${b.mtime} · ${b.size_mb} MB</option>`).join("")
+    || `<option>no build</option>`;
+  const msel = $("modelSelect");
+  msel.innerHTML = (d.models || []).map(mm=>
+    `<option value="${mm.path}" ${mm.path===(d.model_selected||"")?"selected":""}>${mm.name}${mm.link?" · link":""} · ${mm.gb} GB · ${mm.shards} sh</option>`).join("")
+    || `<option>no models</option>`;
+
+  $("hw").innerHTML =
+    metric("RAM", sy.ram_used_gb||0, sy.ram_total_gb||1, `${sy.ram_used_gb||0} / ${sy.ram_total_gb||0} GiB · ${sy.ram_avail_gb||0} free`) +
+    (sv.vram
+      ? metric("VRAM", sv.vram.used_gib, sv.vram.total_gib, `${sv.vram.used_gib.toFixed(2)} / ${sv.vram.total_gib.toFixed(2)} GiB · ${sv.vram.free_gib.toFixed(2)} free`)
+      : metric("VRAM", 0, 1, "—")) +
+    metric("disk /", (sy.disk_total_gb||1)-(sy.disk_free_gb||0), sy.disk_total_gb||1, `${sy.disk_free_gb||0} GB free of ${sy.disk_total_gb||0}`) +
+    `<div class="hw-gpu"><span class="g1">${sv.gpu || sy.gpu || "?"} · driver ${sv.driver || "?"}</span></div>`;
+  $("gpuLine").textContent = `${sy.cores||"?"} cores · ${sy.cpu||""} · build ${e.sha8||"?"} · runtime 26.44 ${e.runtime26_44 ? "present" : "MISSING"}`;
+
+  const bake = m.bake || {};
+  const line = (name, got, exp, ok, extra) =>
+    `<div class="line"><span>${name}</span><span class="${ok?"ok":"bad"}">${got}${exp?"/"+exp:""} ${extra||""}</span></div>`;
+  const MODEL_SEL = d.model_selected || "";
+  const detailCard = name => `<div class="m sel">
+      <span class="mdel" title="delete this bake from disk" onclick="deleteModel()">✕</span>
+      <div class="name">${name}</div>
+      <div class="meta">${m.total_gb} GB · ${bake.bits||"?"}-bit experts g${bake.group||"?"} ${bake.bake||"?"} · ple ${bake.ple||"?"} · ${bake.layers||"?"} layers / ${bake.experts||"?"} experts top-${bake.topk||"?"}</div>
+      ${line("experts", m.experts.found, m.experts.expect, m.experts.ok, `· ${m.experts.gb} GB`)}
+      ${line("trunk", m.trunk.found, m.trunk.expect, m.trunk.ok, `· ${m.trunk.gb} GB`)}
+      ${line("ple (engram)", m.ple.found, m.ple.expect, m.ple.ok, `· ${m.ple.gb} GB`)}
+      ${line("mtp head", m.mtp ? "present" : "none", 0, m.mtp, "")}
+      ${line("drafter", m.drafter_ok ? "ok" : "missing", 0, m.drafter_ok, `· ${m.drafter_mb} MB`)}
+    </div>`;
+  const mlist = d.models || [];
+  let mhtml = mlist.map(mm=> mm.path === MODEL_SEL
+    ? detailCard(`${mm.name}${mm.link?" · link":""}`)
+    : `<div class="m" style="cursor:pointer" onclick="pickModel('${mm.path}')">
+        <div class="name">${mm.name}${mm.link?" · link":""}</div>
+        <div class="meta">${mm.gb} GB · ${mm.shards} shards</div>
+      </div>`).join("");
+  if (!mlist.some(mm=>mm.path === MODEL_SEL)) {
+    mhtml += detailCard(m.path.replace(/^\/home\/[^/]+/,"~"));
+  }
+  $("models").innerHTML = mhtml;
+  $("modelNote").textContent = `env file: ${m.env_file}`;
+
+  const rows = [
+    ["state", sv.unit_active ? "unit active" : "unit stopped"],
+    ["model", sv.model || "-"],
+    ["requests", `${sv.running ?? 0} running / ${sv.waiting ?? 0} waiting`],
+    ["KV used", sv.kv_used != null && sv.kv_pool ? `${Math.round(sv.kv_used).toLocaleString()} / ${Math.round(sv.kv_pool).toLocaleString()} (${(100*sv.kv_used/sv.kv_pool).toFixed(1)}%)` : "-"],
+    ["experts", sv.experts_hot != null && sv.experts_total ? `${sv.experts_hot.toLocaleString()} / ${sv.experts_total.toLocaleString()}` : "-"],
+    ["preemptions", sv.preemptions ?? 0],
+    ["generated", (sv.generated||0).toLocaleString()],
+    ["prompt tokens", (sv.prompt||0).toLocaleString()],
+    ["prefix hits", sv.queries ? `${sv.hits.toLocaleString()} / ${sv.queries.toLocaleString()}` : "-"],
+    ["spec steps", (sv.drafts||0).toLocaleString()],
+    ["accepted", (sv.accepted||0).toLocaleString()],
+    ["acceptance", sv.accept_pct != null ? sv.accept_pct + " %" : "-"],
+    ["tokens / step", sv.tokens_per_step ?? "-"],
+    ["accept by pos", (sv.accept_by_pos||[]).map(v=>v==null?"-":v+"%").join(" / ") || "-"],
+    ["server RSS", sv.rss_gb != null ? sv.rss_gb + " GiB" : "-"],
+  ];
+  $("live").innerHTML = rows.map(([k,v])=>`<div>${k}</div><div><b>${v}</b></div>`).join("");
+  $("tokPill").innerHTML = sv.generated
+    ? `<span class="lbl">Tokens Generated</span><span class="num">${(sv.generated/1000).toFixed(1)}k</span>`
+    : `<span class="lbl">Tokens Generated</span><span class="sub">—</span>`;
+
+  OVERRIDES = d.settings.overrides || {};
+  renderTabsBar();
+  renderPresets(d.presets || [], d.deleted_builtins || []);
+  fill(d.settings);
+  renderFlags();
+}
+
+function presetActive(p){
+  const cur = S?.settings || {}, curOv = OVERRIDES || {};
+  for (const k in (p.settings || {})) if (String(cur[k] ?? "") !== String(p.settings[k])) return false;
+  for (const k in (p.overrides || {})) if (String(curOv[k] ?? "") !== String(p.overrides[k])) return false;
+  return true;
+}
+function renderPresets(presets, deleted){
+  const c = $("pillsContainer");
+  c.innerHTML = presets.map((p,i)=>`
+    <span class="launch-pill ${p.builtin?"builtin":""} ${presetActive(p)?"active":""}" onclick="applyPreset(${i})" title="${(p.sub||"").replace(/"/g,"&quot;")}${presetActive(p)?' · currently loaded in the launch command builder':''}">
+      <span class="pill-body"><span class="nm">${p.name}</span>
+      <span class="pill-kind">${p.builtin?"built-in":"user"}</span></span>
+      ${p.builtin?`<span class="x" onclick="event.stopPropagation();deleteBuiltin('${p.name}')" title="hide built-in">✕</span>`
+                 :`<span class="x" onclick="event.stopPropagation();deletePreset('${p.name}')" title="delete">✕</span>`}
+    </span>`).join("");
+  $("builtinRestore").style.display = (deleted||[]).length ? "inline" : "none";
+}
+function scrollPills(dir){ $("pillsContainer").scrollBy({left: dir*260, behavior:"smooth"}); }
+
+async function applyPreset(i){
+  const p = (S.presets||[])[i];
+  if (!p) return;
+  const merged = {...S.settings, ...(p.settings||{})};
+  await api("/api/settings", merged);
+  await api("/api/overrides", {overrides: p.overrides || {}, clear: false});
+  await loadFlags();
+  await load();
+  toast("preset applied", p.name);
+}
+async function savePreset(){
+  const name = prompt("preset name", "my preset");
+  if (!name) return;
+  const d = await api("/api/presets/save", {name, settings: collect(), overrides: OVERRIDES});
+  if (d.ok) { await load(); toast("preset saved", name); } else toast("save failed", d.message, true);
+}
+async function deletePreset(name){
+  await api("/api/presets/delete", {name});
+  await load();
+}
+async function deleteBuiltin(name){
+  confirmBox("Hide built-in?", `Hides "${name}" in this browser. Restore from the note under Presets.`, async ()=>{
+    await api("/api/builtins/delete", {name}); await load();
+  });
+}
+async function restoreBuiltins(){
+  await api("/api/builtins/restore", {}); await load();
+}
+
+// ---------------------------------------------------------------- flags
+async function loadFlags(){
+  const d = await api("/api/flags");
+  FLAGS = d.flags || [];
+  OVERRIDES = d.overrides || {};
+  renderFlags();
+}
+function flagRowHtml(f){
+  const owned = SETTINGS_ENVS.has(f.env);
+  const key = f.env.replace("XEN_","").toLowerCase();
+  const val = OVERRIDES[f.env] ?? (owned ? (S?.settings?.[key] ?? f.default) : "");
+  const on = owned ? true : (f.env in OVERRIDES);
+  const input = f.type === "select"
+    ? `<select class="flag-val" ${owned?"disabled":""} onchange="setFlag('${f.env}', this.value)">
+         ${f.options.map(o=>`<option ${o===val?"selected":""}>${o}</option>`).join("")}
+         <option value="">(unset)</option></select>`
+    : `<input class="flag-val" type="text" value="${val ?? ""}" ${owned?"disabled":""}
+         placeholder="${f.default}" onchange="setFlag('${f.env}', this.value)">`;
+  return `<div class="flag-row ${on?"on":""} ${owned?"owned":""}">
+    <input type="checkbox" ${on?"checked":""} ${owned?"disabled":""} onchange="setFlag('${f.env}', this.checked ? '${f.default}' : '')">
+    <span class="flag-name" title="${f.flag}">${f.env}</span>
+    <span class="flag-badge">${f.type}</span>
+    ${input}
+    <span class="flag-help">${f.help.replace(/\n\s*\n+/g, "\n")}</span>
+  </div>`;
+}
+function flagActive(f){ return (f.env in OVERRIDES) && !SETTINGS_ENVS.has(f.env); }
+function flagSort(a, b){ return (flagActive(b)?1:0) - (flagActive(a)?1:0); }
+function renderFlags(){
+  const q = ($("flagSearch").value || "").trim().toLowerCase();
+  // search mode: every tab that has matches, stacked, with a group header
+  if (q) {
+    const coreRows = CORE_ROWS.filter(r=>r[2]!=="pills" && r[1].toLowerCase().includes(q));
+    let html = "";
+    const groups = [];
+    if (coreRows.length) groups.push({id:"core", name:"Core",
+      body: coreRows.map(coreRowHtml).join("")});
+    for (const t of TABS) {
+      if (t.id === "core") continue;
+      const rows = FLAGS.filter(f=>(FLAG_TAB[f.env]||"advanced")===t.id)
+        .filter(f=>(f.env+" "+f.flag+" "+f.help).toLowerCase().includes(q))
+        .sort(flagSort);
+      if (rows.length) groups.push({id:t.id, name:t.name, body: rows.map(flagRowHtml).join("")});
+    }
+    html = groups.map(g=>
+      `<div class="core-group"><div class="glabel">${g.name} · ${g.id==="core"?g.body.match(/data-core/g).length:g.body.match(/flag-row/g).length}</div>${g.body}</div>`
+    ).join("");
+    $("flagList").innerHTML = html;
+    $("flagList").style.display = "";
+    $("coreTab").style.display = "none";
+    $("flagCount").textContent = `${groups.reduce((n,g)=>n+(g.id==="core"?0:(g.body.match(/flag-row/g)||[]).length),0)} / ${FLAGS.length} match`;
+    document.querySelectorAll(".flag-tab-btn").forEach(b=>{
+      const hit = groups.some(g=>g.id===b.dataset.tab);
+      b.classList.toggle("hit", hit && b.dataset.tab!==CURRENT_TAB);
+      b.classList.toggle("dim", !hit);
+    });
+    return;
+  }
+  // normal mode: one tab at a time
+  document.querySelectorAll(".flag-tab-btn").forEach(b=>{
+    b.classList.remove("hit","dim");
+    b.classList.toggle("active", b.dataset.tab===CURRENT_TAB);
+  });
+  if (CURRENT_TAB === "core") {
+    $("coreTab").style.display = "";
+    $("flagList").style.display = "none";
+    $("flagList").innerHTML = "";
+    $("flagCount").textContent = `${CORE_ROWS.filter(r=>r[2]!=="pills").length} settings`;
+    return;
+  }
+  $("coreTab").style.display = "none";
+  $("flagList").style.display = "";
+  const list = FLAGS.filter(f=>(FLAG_TAB[f.env]||"advanced")===CURRENT_TAB).sort(flagSort);
+  $("flagCount").textContent = `${list.length} / ${FLAGS.length}`;
+  $("flagList").innerHTML = list.map(flagRowHtml).join("") || `<div class="note">no flags in this tab</div>`;
+}
+async function setFlag(env, value){
+  if (value === "" || value == null) delete OVERRIDES[env];
+  else OVERRIDES[env] = value;
+  const d = await api("/api/overrides", {overrides: {[env]: value}});
+  OVERRIDES = d.overrides || {};
+  $("cmdOut").textContent = d.cmd; LAST_CMD = d.cmd;
+  renderFlags();
+  renderTabsBar();
+  renderPresets(S.presets || [], S.deleted_builtins || []);
+}
+
+// ---------------------------------------------------------------- actions
+async function doAction(kind){
+  await saveSettings();
+  toast(kind + "…", "working");
+  const d = await api("/api/" + kind, kind === "stop" ? {} : collect());
+  toast(d.ok ? kind + " ok" : kind + " failed", d.message || "", !d.ok);
+  setTimeout(load, 1200);
+}
+async function launchWith(vision){
+  if (vision !== null) { $("vision").value = vision; await saveSettings(); }
+  await doAction("launch");
+}
+function copyCmd(){ navigator.clipboard.writeText(LAST_CMD).then(()=>toast("copied","the launch command")); }
+async function applyLoaded(d, what){
+  await api("/api/settings", d.settings || {});
+  await api("/api/overrides", {overrides: d.overrides || {}, clear: true});
+  await load();
+  toast(what, "settings + overrides loaded into the UI");
+}
+async function loadLastLaunch(){
+  const d = await api("/api/last-launch");
+  if (!d.ok) { toast("load last launch", d.message || "nothing recorded", true); return; }
+  await applyLoaded(d, "last launch");
+}
+async function loadLiveLaunch(){
+  const d = await api("/api/live-launch");
+  if (!d.ok) { toast("load live launch", d.message || "server not running", true); return; }
+  await applyLoaded(d, "live launch");
+}
+
+// ---------------------------------------------------------------- free RAM
+async function openFreeRam(){
+  openModal("freeRamModal");
+  await renderFreeRam();
+}
+async function renderFreeRam(){
+  const d = await api("/api/freeram");
+  $("frNote").textContent = `host RAM available: ${d.available_gb ?? "?"} GiB. The engine itself is never offered.`;
+  $("frList").innerHTML = (d.holders||[]).map(h=>`
+    <div class="holder-row">
+      <input type="checkbox" ${h.stoppable?"":"disabled"} data-pid="${h.pid}">
+      <span style="flex:0 0 90px" class="${h.kind==="engine"?"warn":""}">${h.kind}</span>
+      <span class="cmd" title="${h.cmd}">${h.cmd}</span>
+      <span style="flex:0 0 80px; text-align:right">${h.rss_gb} GiB</span>
+    </div>`).join("") || `<div class="note">nothing over 1 GiB</div>`;
+}
+async function stopHolders(){
+  const pids = [...document.querySelectorAll("#frList input:checked")].map(i=>+i.dataset.pid);
+  if (!pids.length) { toast("nothing selected", ""); return; }
+  const d = await api("/api/freeram/stop", {pids});
+  toast("stopped", (d.stopped||[]).join(", "));
+  await renderFreeRam();
+}
+
+// ---------------------------------------------------------------- quick test
+function openQuickTest(){ openModal("quickTestModal"); }
+async function runQuickTest(){
+  const err = $("qtError");
+  err.className = ""; err.textContent = "";
+  $("qtOut").textContent = "…";
+  $("qtGo").disabled = true;
+  const d = await api("/api/quicktest", {
+    prompt: $("quickTestInput").value,
+    max_tokens: +$("qtMax").value || 512,
+    temperature: +$("qtTemp").value ?? 0.6,
+  });
+  $("qtGo").disabled = false;
+  if (!d.ok) { err.className = "show"; err.textContent = d.message || "failed"; $("qtOut").textContent = "—"; return; }
+  $("qtOut").textContent =
+    `— ${d.tok_s} tok/s · ${d.completion_tokens} tokens in ${d.wall_s}s · prompt ${d.prompt_tokens} · ${d.finish} · reasoning ${d.reasoning_chars} chars\n\n` + d.text;
+}
+
+// ---------------------------------------------------------------- stats
+async function openStats(){
+  openModal("statsModal");
+  const d = await api("/api/stats");
+  const l = d.log || {}, sv = d.server || {};
+  const rows = [
+    ["decode step", l.step ? `${l.step[0]} steps · median ${l.step[1]} ms · p90 ${l.step[2]} ms` : "-"],
+    ["prefill", l.prefill ? `${l.prefill[0]} tokens in ${l.prefill[1]} calls @ ${l.prefill[2]} tok/s` : "-"],
+    ["KV pool", l.kv ? `${Number(l.kv[0]).toLocaleString()} / ${Number(l.kv[1]).toLocaleString()} · ${l.kv[2]} preemptions` : "-"],
+    ["prefix cache", l.prefix ? `${Number(l.prefix[0]).toLocaleString()} / ${Number(l.prefix[1]).toLocaleString()} hit · ${l.prefix[2]} snapshots` : "-"],
+    ["host RSS", l.rss ? `${l.rss[0]} GiB · ${l.rss[1]} / ${l.rss[2]} GiB free` : "-"],
+    ["hot experts", l.hot ? `${l.hot[0]} / ${l.hot[1]}` : "-"],
+    ["generated", (sv.generated||0).toLocaleString()],
+    ["acceptance", sv.accept_pct != null ? sv.accept_pct + " %" : "-"],
+    ["tokens / step", sv.tokens_per_step ?? "-"],
+    ["accept by pos", (sv.accept_by_pos||[]).map(v=>v==null?"-":v+"%").join(" / ") || "-"],
+  ];
+  $("statsBody").innerHTML = rows.map(([k,v])=>`<div>${k}</div><div><b>${v}</b></div>`).join("");
+}
+
+// ---------------------------------------------------------------- confirm + logs
+function confirmBox(title, body, fn){
+  $("confirmTitle").textContent = title;
+  $("confirmBody").textContent = body;
+  CONFIRM_FN = fn;
+  openModal("confirmModal");
+}
+async function confirmAnswer(yes){
+  closeModal("confirmModal");
+  if (yes && CONFIRM_FN) await CONFIRM_FN();
+  CONFIRM_FN = null;
+}
+async function deleteModel(){
+  const plan = await api("/api/model-delete-plan");
+  if (!plan.ok) { toast("cannot delete", plan.message, true); return; }
+  confirmBox("Delete the bake?", `${plan.path}\n${plan.files} files, ${plan.gb} GB.\n${plan.note}`, async ()=>{
+    const d = await api("/api/delete-model", {});
+    toast(d.ok ? "deleted" : "delete failed", d.message || "", !d.ok);
+    await load();
+  });
+}
+async function loadLog(){
+  try {
+    const d = await api("/api/log?n=14");
+    const el = $("engineLog");
+    el.textContent = d.log || "(no log yet)";
+    el.scrollTop = el.scrollHeight;
+  } catch(e){}
+}
+async function loadLauncherLog(){
+  try {
+    const d = await api("/api/launcher-log?n=60");
+    $("launcherLog").textContent = d.log || "(empty)";
+  } catch(e){}
+}
+async function load(){
+  try {
+    render(await api("/api/state"));
+    loadLog(); loadLauncherLog();
+  } catch(e){ toast("state failed", String(e), true); }
+}
+
+// ---------------------------------------------------------------- wire up
+buildCoreTab();
+renderTabsBar();
+// Core rows rendered inside #flagList (search mode) still save on change
+$("flagList").addEventListener("change", e=>{
+  const el = e.target;
+  if (el && el.id && FIELDS.includes(el.id)) saveSettings();
+});
+$("buildSelect").addEventListener("change", async ()=>{
+  const b = $("buildSelect").value;
+  await api("/api/settings", {build: b});
+  toast("build set", b, false);
+  await load();
+});
+$("modelSelect").addEventListener("change", async ()=>{
+  await api("/api/settings", {model: $("modelSelect").value});
+  await load();
+});
+function pickModel(p){ return api("/api/settings", {model: p}).then(load); }
+loadFlags();
+load();
+setInterval(load, 4000);
+</script>
+</body>
+</html>
