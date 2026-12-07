@@ -212,7 +212,7 @@ BUILTIN_PRESETS = [
                   "vision": "0", "drafter": "1", "drafter_cut": "0", "feat_tap": "1",
                   "step_rows": "32", "card": "0"},
      "overrides": {"XEN_REQ_LOG": "1"}},
-    {"name": "AGENT 35B", "builtin": True,
+    {"name": "AGENT 35B 1M", "builtin": True,
      "sub": "35B agent lane: 1M ctx, thinking 1024, moe-cpu 22 threads at 100%, seg-rows 8, temp 0.6 / top_p 0.95",
      "settings": {"port": "8000", "host": "127.0.0.1", "slots": "16", "context": "1048576",
                   "kv_pool": "auto", "kv": "int8-v4", "reserve": "1.5", "prefill_chunk": "2048",
