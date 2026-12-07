@@ -255,9 +255,9 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
             <span class="lm-item" onclick="launchWith(0)"><b>Launch without vision</b><span class="lm-sub">XEN_VISION=0, more KV room</span></span>
           </span>
         </span>
-        <button id="stopBtn" onclick="doAction('stop')">Stop</button>
+        <button id="stopBtn" onclick="doAction('stop')">Kill Server</button>
         <button id="restartBtn" onclick="doAction('restart')">Restart</button>
-        <button class="quicklaunch-btn" onclick="openQuickTest()">⚡ Quick Test</button>
+        <button class="quicklaunch-btn" onclick="openQuickTest()">⚡ Quick Launch</button>
         <button onclick="load()">Refresh</button>
         <button onclick="openStats()">Stats</button>
       </div>
@@ -333,7 +333,7 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
 
 <div class="modal-overlay" id="quickTestModal">
   <div class="modal">
-    <div class="modal-header"><h2>⚡ Quick Test</h2>
+    <div class="modal-header"><h2>⚡ Quick Launch</h2>
       <button class="modal-close" onclick="closeModal('quickTestModal')">✕</button></div>
     <div class="modal-body">
       <textarea id="quickTestInput" spellcheck="false" placeholder="prompt to send to the live server"></textarea>
