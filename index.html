@@ -346,11 +346,8 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
     <div class="panel">
       <h2>Live</h2>
       <div id="live"></div>
-      <pre id="engineLog" style="margin-top:10px">—</pre>
-    </div>
-    <div class="panel">
-      <h2>Launcher log <button class="h2btn" onclick="loadLauncherLog()">Refresh</button></h2>
-      <pre id="launcherLog">—</pre>
+      <div class="live-hd" style="margin-top:14px">Live log</div>
+      <pre id="engineLog" style="margin-top:6px; max-height:560px">—</pre>
     </div>
   </div>
 </main>
@@ -968,16 +965,10 @@ async function loadLog(){
     el.scrollTop = el.scrollHeight;
   } catch(e){}
 }
-async function loadLauncherLog(){
-  try {
-    const d = await api("/api/launcher-log?n=60");
-    $("launcherLog").textContent = d.log || "(empty)";
-  } catch(e){}
-}
 async function load(){
   try {
     render(await api("/api/state"));
-    loadLog(); loadLauncherLog();
+    loadLog();
   } catch(e){ toast("state failed", String(e), true); }
 }
 
