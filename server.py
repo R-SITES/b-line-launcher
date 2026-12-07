@@ -407,6 +407,30 @@ def vram_state(pci: str = "") -> list | None:
     return v
 
 
+_SERVED_CACHE: dict = {"t": 0.0, "v": None}
+
+
+def served_model_path() -> str | None:
+    """The path of the model the RUNNING engine loaded (the unit's ExecStart MODEL=).
+    This is what is actually being served - it can differ from the dropdown selection
+    if the selection changed without a relaunch. Cached 5 s (like vram_state): the
+    served model only changes on a restart, and the UI polls every 4 s."""
+    now = time.time()
+    if now - _SERVED_CACHE["t"] < 5:
+        return _SERVED_CACHE["v"]
+    v = None
+    if unit_active():
+        rc, out = sh(["systemctl", "--user", "show", UNIT, "-p", "ExecStart"], timeout=10)
+        if rc == 0 and "argv[]=" in out:
+            argv = out.split("argv[]=", 1)[1].split(" ; ignore_errors=", 1)[0]
+            m = re.search(r"(?:^|\s)MODEL=(\S+)", argv)
+            if m:
+                v = m.group(1)
+    _SERVED_CACHE["t"] = now
+    _SERVED_CACHE["v"] = v
+    return v
+
+
 # ---------------------------------------------------------------- facts
 
 def model_status() -> dict:
@@ -602,6 +626,7 @@ def server_state() -> dict:
     for c in cards:
         c["engine"] = bool(engine_pci) and c.get("pci") == engine_pci
     st["vram"] = cards
+    st["served_model"] = served_model_path()
     return st
 
 

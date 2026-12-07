@@ -127,6 +127,7 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
 .models .m{border:1px solid var(--border); border-radius:6px; padding:9px 11px;
   margin-bottom:8px; background:var(--surface2); position:relative;}
 .models .m.sel{border-color:var(--accent); background:rgba(88,166,255,.07)}
+.models .m.served{border-color:var(--orange); box-shadow:0 0 0 1px rgba(210,153,34,.28)}
 .models .m .name{font-weight:600; padding-right:24px}
 .models .m .meta{font-size:11px; color:var(--text-dim); margin-top:3px}
 .models .m .line{display:flex; justify-content:space-between; font-size:11.5px; padding:2px 0}
@@ -647,8 +648,9 @@ function render(d){
   const line = (name, got, exp, ok, extra) =>
     `<div class="line"><span>${name}</span><span class="${ok?"ok":"bad"}">${got}${exp?"/"+exp:""} ${extra||""}</span></div>`;
   const MODEL_SEL = d.model_selected || "";
+  const SERVED = sv.served_model || "";
   const isAR = m.layout === "auto-round";
-  const detailCard = name => `<div class="m sel">
+  const detailCard = (name, served) => `<div class="m sel${served?" served":""}">
       <span class="mdel" title="delete this bake from disk" onclick="deleteModel()">✕</span>
       <div class="name">${name}</div>
       <div class="meta">${m.total_gb} GB · ${bake.bits||"?"}-bit experts g${bake.group||"?"} ${bake.bake||"?"} · ple ${bake.ple||"?"} · ${bake.layers||"?"} layers / ${bake.experts||"?"} experts top-${bake.topk||"?"}</div>
@@ -659,14 +661,18 @@ function render(d){
       ${line("drafter", m.drafter_ok ? "ok" : "missing", 0, m.drafter_ok, `· ${m.drafter_mb} MB`)}
     </div>`;
   const mlist = d.models || [];
-  let mhtml = mlist.map(mm=> mm.path === MODEL_SEL
-    ? detailCard(`${mm.name}${mm.link?" · link":""}`)
-    : `<div class="m" style="cursor:pointer" onclick="pickModel('${mm.path}')">
-        <div class="name">${mm.name}${mm.link?" · link":""}</div>
-        <div class="meta">${mm.gb} GB · ${mm.shards} shards</div>
-      </div>`).join("");
+  let mhtml = mlist.map(mm=>{
+    const isSel = mm.path === MODEL_SEL;
+    const isServed = mm.path === SERVED;
+    return isSel
+      ? detailCard(`${mm.name}${mm.link?" · link":""}`, isServed)
+      : `<div class="m${isServed?" served":""}" style="cursor:pointer" onclick="pickModel('${mm.path}')">
+          <div class="name">${mm.name}${mm.link?" · link":""}</div>
+          <div class="meta">${mm.gb} GB · ${mm.shards} shards</div>
+        </div>`;
+  }).join("");
   if (!mlist.some(mm=>mm.path === MODEL_SEL)) {
-    mhtml += detailCard(m.path.replace(/^\/home\/[^/]+/,"~"));
+    mhtml += detailCard(m.path.replace(/^\/home\/[^/]+/,"~"), m.path === SERVED);
   }
   $("models").innerHTML = mhtml;
   $("modelNote").textContent = `env file: ${m.env_file}`;
