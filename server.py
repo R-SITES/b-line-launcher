@@ -474,10 +474,12 @@ def accumulate_tokens(generated: int, model: str):
 
 def token_totals(model: str):
     """(all_time, model_total) for the header pill. model_total is the persistent per-model
-    total for `model` (0 if it has not been tracked yet)."""
+    total for `model`; if `model` is empty (engine down) fall back to the last model we
+    tracked, so the pill keeps showing the real figure instead of 0."""
     s = _load_token_stats()
     all_time = int(s.get("all_time", 0) or 0)
-    model_total = int((s.get("per_model") or {}).get(model, 0) or 0)
+    look = model or str(s.get("last_model", "") or "")
+    model_total = int((s.get("per_model") or {}).get(look, 0) or 0)
     return all_time, model_total
 
 
@@ -795,7 +797,7 @@ def launch(s: dict) -> dict:
         return {"ok": False, "message": "no build/xenithium-server - build the engine first"}
     m = cur_model()
     if not (m / "config.json").is_file():
-        return {"ok": False, "message": f"no baked model at {m}"}
+        return {"ok": False, "message": f"selected model is missing: {m} (deleted?) - pick another model in the Model list"}
     rc, out = sh(["bash", "-lc", cmd_preview(s)], timeout=30)
     if rc != 0:
         return {"ok": False, "message": out or "systemd-run failed"}
@@ -976,6 +978,15 @@ def delete_model() -> dict:
     if not plan.get("ok"):
         return plan
     shutil.rmtree(cur_model())
+    # The selected bake is gone. Re-point the selection at a bake that still exists,
+    # otherwise Launch keeps failing with "no baked model" on the deleted path.
+    try:
+        if not (cur_model() / "config.json").is_file():
+            remaining = discover_models()
+            if remaining:
+                save_settings({"model": remaining[0]["path"]})
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True, "message": f"removed {plan['path']}"}
 
 
