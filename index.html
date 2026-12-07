@@ -83,6 +83,28 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
 .kv{display:grid; grid-template-columns:auto 1fr; gap:5px 14px; font-size:12px}
 .kv div:nth-child(odd){color:var(--text-dim)}
 .kv b{color:var(--text); font-weight:600; font-variant-numeric:tabular-nums}
+/* Live panel — grouped stat sections */
+.live-sec{margin-bottom:12px}
+.live-sec:last-child{margin-bottom:2px}
+.live-hd{display:flex; align-items:center; gap:8px; font-size:9.5px; font-weight:700;
+  letter-spacing:.12em; text-transform:uppercase; color:var(--text-dim); margin-bottom:6px}
+.live-hd::after{content:""; flex:1; height:1px; background:var(--border)}
+.live-row{display:flex; align-items:baseline; gap:10px; padding:2.5px 0; font-size:12px}
+.live-row .lk{color:var(--text-dim); flex:0 0 108px}
+.live-row .lv{margin-left:auto; color:var(--text); font-weight:600; font-variant-numeric:tabular-nums;
+  text-align:right; white-space:nowrap}
+.live-row .lv.dim{color:var(--text-dim); font-weight:400}
+.live-row .lv.good{color:var(--green)} .live-row .lv.warn{color:var(--orange)} .live-row .lv.bad{color:var(--red)}
+.live-dot{display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:7px; vertical-align:baseline}
+.live-dot.on{background:var(--green); box-shadow:0 0 6px rgba(63,185,80,.7)}
+.live-dot.off{background:var(--red); box-shadow:0 0 6px rgba(248,81,73,.6)}
+.live-bar{height:6px; background:var(--bg); border:1px solid var(--border); border-radius:999px;
+  overflow:hidden; margin-top:5px}
+.live-bar i{display:block; height:100%; border-radius:999px; transition:width .6s cubic-bezier(.4,0,.2,1)}
+.live-bar i.ok{background:linear-gradient(90deg,#2ea043,#4ac26b)}
+.live-bar i.warn{background:linear-gradient(90deg,#bb8009,#e3b341)}
+.live-bar i.crit{background:linear-gradient(90deg,#da3633,#ff7b72)}
+.live-sub{font-size:10px; color:var(--text-dim); margin-top:3px; font-variant-numeric:tabular-nums}
 .note{font-size:11px; color:var(--text-dim); margin-top:8px}
 .warn{color:var(--orange)}
 .bad{color:var(--red)} .ok{color:var(--green)}
@@ -323,7 +345,7 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
   <div class="col right">
     <div class="panel">
       <h2>Live</h2>
-      <div class="kv" id="live"></div>
+      <div id="live"></div>
       <pre id="engineLog" style="margin-top:10px">—</pre>
     </div>
     <div class="panel">
@@ -642,24 +664,33 @@ function render(d){
   $("models").innerHTML = mhtml;
   $("modelNote").textContent = `env file: ${m.env_file}`;
 
-  const rows = [
-    ["state", sv.unit_active ? "unit active" : "unit stopped"],
-    ["model", sv.model || "-"],
-    ["requests", `${sv.running ?? 0} running / ${sv.waiting ?? 0} waiting`],
-    ["KV used", sv.kv_used != null && sv.kv_pool ? `${Math.round(sv.kv_used).toLocaleString()} / ${Math.round(sv.kv_pool).toLocaleString()} (${(100*sv.kv_used/sv.kv_pool).toFixed(1)}%)` : "-"],
-    ["experts", sv.experts_hot != null && sv.experts_total ? `${sv.experts_hot.toLocaleString()} / ${sv.experts_total.toLocaleString()}` : "-"],
-    ["preemptions", sv.preemptions ?? 0],
-    ["generated", (sv.generated||0).toLocaleString()],
-    ["prompt tokens", (sv.prompt||0).toLocaleString()],
-    ["prefix hits", sv.queries ? `${sv.hits.toLocaleString()} / ${sv.queries.toLocaleString()}` : "-"],
-    ["spec steps", (sv.drafts||0).toLocaleString()],
-    ["accepted", (sv.accepted||0).toLocaleString()],
-    ["acceptance", sv.accept_pct != null ? sv.accept_pct + " %" : "-"],
-    ["tokens / step", sv.tokens_per_step ?? "-"],
-    ["accept by pos", (sv.accept_by_pos||[]).map(v=>v==null?"-":v+"%").join(" / ") || "-"],
-    ["server RSS", sv.rss_gb != null ? sv.rss_gb + " GiB" : "-"],
-  ];
-  $("live").innerHTML = rows.map(([k,v])=>`<div>${k}</div><div><b>${v}</b></div>`).join("");
+  const num = n => (n||0).toLocaleString();
+  const kvPct = (sv.kv_used != null && sv.kv_pool) ? 100*sv.kv_used/sv.kv_pool : 0;
+  const kvLvl = kvPct >= 85 ? "crit" : kvPct >= 60 ? "warn" : "ok";
+  const acc = sv.accept_pct;
+  const accCls = acc == null ? "dim" : acc >= 50 ? "good" : acc >= 30 ? "warn" : "bad";
+  const row = (k, v, cls) => `<div class="live-row"><span class="lk">${k}</span><span class="lv ${cls||""}">${v}</span></div>`;
+  const sec = (title, body) => `<div class="live-sec"><div class="live-hd">${title}</div>${body}</div>`;
+  $("live").innerHTML =
+    sec("Server",
+      `<div class="live-row"><span class="lk"><span class="live-dot ${sv.unit_active?"on":"off"}"></span>${sv.unit_active?"active":"stopped"}</span><span class="lv dim">${sv.model || "-"}</span></div>` +
+      row("requests", `${sv.running ?? 0} run / ${sv.waiting ?? 0} wait`) +
+      row("server RSS", sv.rss_gb != null ? sv.rss_gb + " GiB" : "-", sv.rss_gb != null ? "" : "dim")) +
+    sec("Throughput",
+      row("generated", num(sv.generated)) +
+      row("prompt tokens", num(sv.prompt)) +
+      row("prefix hits", sv.queries ? `${num(sv.hits)} / ${num(sv.queries)}` : "-", sv.queries ? "" : "dim")) +
+    sec("Spec decode",
+      row("acceptance", acc != null ? acc + " %" : "-", accCls) +
+      row("tokens / step", sv.tokens_per_step ?? "-", sv.tokens_per_step != null ? "" : "dim") +
+      row("spec steps", num(sv.drafts)) +
+      row("accepted", num(sv.accepted)) +
+      row("accept by pos", (sv.accept_by_pos||[]).map(v=>v==null?"-":v+"%").join(" / ") || "-", "dim")) +
+    sec("Memory",
+      row("KV used", (sv.kv_used != null && sv.kv_pool) ? `${Math.round(sv.kv_used).toLocaleString()} / ${Math.round(sv.kv_pool).toLocaleString()} (${kvPct.toFixed(1)}%)` : "-", sv.kv_used != null ? "" : "dim") +
+      ((sv.kv_used != null && sv.kv_pool) ? `<div class="live-bar"><i class="${kvLvl}" style="width:${Math.min(100,kvPct)}%"></i></div>` : "") +
+      row("experts", (sv.experts_hot != null && sv.experts_total) ? `${sv.experts_hot.toLocaleString()} / ${sv.experts_total.toLocaleString()}` : "-", sv.experts_hot != null ? "" : "dim") +
+      row("preemptions", sv.preemptions ?? 0, sv.preemptions ? "warn" : ""));
   $("tokPill").innerHTML = sv.generated
     ? `<span class="lbl">Tokens Generated</span><span class="num">${(sv.generated/1000).toFixed(1)}k</span>`
     : `<span class="lbl">Tokens Generated</span><span class="sub">—</span>`;
