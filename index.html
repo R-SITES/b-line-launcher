@@ -618,13 +618,14 @@ function render(d){
   const line = (name, got, exp, ok, extra) =>
     `<div class="line"><span>${name}</span><span class="${ok?"ok":"bad"}">${got}${exp?"/"+exp:""} ${extra||""}</span></div>`;
   const MODEL_SEL = d.model_selected || "";
+  const isAR = m.layout === "auto-round";
   const detailCard = name => `<div class="m sel">
       <span class="mdel" title="delete this bake from disk" onclick="deleteModel()">✕</span>
       <div class="name">${name}</div>
       <div class="meta">${m.total_gb} GB · ${bake.bits||"?"}-bit experts g${bake.group||"?"} ${bake.bake||"?"} · ple ${bake.ple||"?"} · ${bake.layers||"?"} layers / ${bake.experts||"?"} experts top-${bake.topk||"?"}</div>
-      ${line("experts", m.experts.found, m.experts.expect, m.experts.ok, `· ${m.experts.gb} GB`)}
-      ${line("trunk", m.trunk.found, m.trunk.expect, m.trunk.ok, `· ${m.trunk.gb} GB`)}
-      ${line("ple (engram)", m.ple.found, m.ple.expect, m.ple.ok, `· ${m.ple.gb} GB`)}
+      ${line(isAR ? "weights" : "experts", m.experts.found, m.experts.expect, m.experts.ok, `· ${m.experts.gb} GB`)}
+      ${isAR ? "" : line("trunk", m.trunk.found, m.trunk.expect, m.trunk.ok, `· ${m.trunk.gb} GB`)}
+      ${line(isAR ? "ple (fp8)" : "ple (engram)", m.ple.found, m.ple.expect, m.ple.ok, `· ${m.ple.gb} GB`)}
       ${line("mtp head", m.mtp ? "present" : "none", 0, m.mtp, "")}
       ${line("drafter", m.drafter_ok ? "ok" : "missing", 0, m.drafter_ok, `· ${m.drafter_mb} MB`)}
     </div>`;

@@ -416,9 +416,34 @@ def model_status() -> dict:
         size = sum(f.stat().st_size for f in files if f.is_file())
         return {"found": len(files), "expect": expect, "ok": len(files) >= expect, "gb": round(size / 1e9, 2)}
 
+    # Detect the bake layout. The qwen4 xenithium bake uses experts-L*/trunk-*/ple-int8-*
+    # shards and pins xenithium_bake in config.json. An auto-round GPTQ checkpoint (QFN)
+    # uses model-*.safetensors + model-plefp8-*.safetensors and has no xenithium_bake key.
+    cfg = {}
+    try:
+        cfg = json.loads((MODEL / "config.json").read_text())
+    except Exception:  # noqa: BLE001
+        pass
+    q = cfg.get("quantization_config", {}) or {}
+    tc = cfg.get("text_config", {}) or {}
+    is_xen_bake = bool(q.get("xenithium_bake"))
+    if is_xen_bake:
+        experts = count("experts-L*.safetensors", 40)
+        trunk = count("trunk-*.safetensors", 2)
+        ple = count("ple-int8-*.safetensors", 8)
+        layout = "xenithium"
+    else:
+        # auto-round / generic: main shards are model-*.safetensors (not the plefp8 ones)
+        main = sorted(f for f in MODEL.glob("model-*.safetensors") if "plefp8" not in f.name)
+        ple_f = sorted(MODEL.glob("model-plefp8-*.safetensors"))
+        def _sz(files):
+            return round(sum(f.stat().st_size for f in files if f.is_file()) / 1e9, 2)
+        experts = {"found": len(main), "expect": len(main), "ok": len(main) > 0, "gb": _sz(main)}
+        trunk = {"found": 0, "expect": 0, "ok": True, "gb": 0, "na": True}
+        ple = {"found": len(ple_f), "expect": len(ple_f), "ok": len(ple_f) > 0, "gb": _sz(ple_f)}
+        layout = "auto-round"
     m = {"path": str(MODEL), "exists": MODEL.is_dir(), "config": (MODEL / "config.json").is_file(),
-         "experts": count("experts-L*.safetensors", 40), "trunk": count("trunk-*.safetensors", 2),
-         "ple": count("ple-int8-*.safetensors", 8),
+         "experts": experts, "trunk": trunk, "ple": ple, "layout": layout,
          "mtp": (MODEL / "runtime/mtp-int4-vhead").is_dir()}
     m["total_gb"] = round(sum(f.stat().st_size for f in MODEL.rglob("*") if f.is_file()) / 1e9, 2) if MODEL.is_dir() else 0
     m["files"] = sum(1 for f in MODEL.rglob("*") if f.is_file()) if MODEL.is_dir() else 0
@@ -428,17 +453,12 @@ def model_status() -> dict:
         m["drafter_mb"] = round((DRAFTER / "model.safetensors").stat().st_size / 1e6, 1)
     except Exception:  # noqa: BLE001
         m["drafter_mb"] = 0
-    bake = {}
-    try:
-        cfg = json.loads((MODEL / "config.json").read_text())
-        q = cfg.get("quantization_config", {})
-        bake = {"bake": q.get("xenithium_bake"), "bits": q.get("bits"), "group": q.get("group_size"),
-                "ple": cfg.get("text_config", {}).get("ple_embedding_dtype"),
-                "layers": cfg.get("text_config", {}).get("num_hidden_layers"),
-                "experts": cfg.get("text_config", {}).get("num_experts"),
-                "topk": cfg.get("text_config", {}).get("num_experts_per_tok")}
-    except Exception:  # noqa: BLE001
-        pass
+    bake = {"bake": q.get("xenithium_bake") or q.get("quant_method"),
+            "bits": q.get("bits"), "group": q.get("group_size"),
+            "ple": tc.get("ple_embedding_dtype"),
+            "layers": tc.get("num_hidden_layers"),
+            "experts": tc.get("num_experts"),
+            "topk": tc.get("num_experts_per_tok")}
     m["bake"] = bake
     m["env_file"] = str(BLINE / "models/qwen4-35b-a3b.env")
     return m
