@@ -624,13 +624,23 @@ function render(d){
     `<option value="${mm.path}" ${mm.path===(d.model_selected||"")?"selected":""}>${mm.name}${mm.link?" · link":""} · ${mm.gb} GB · ${mm.shards} sh</option>`).join("")
     || `<option>no models</option>`;
 
+  const cards = Array.isArray(sv.vram) ? sv.vram : (sv.vram ? [sv.vram] : []);
+  const vramHtml = cards.length
+    ? cards.map((c, i) => {
+        const multi = cards.length > 1;
+        const lbl = (multi ? `VRAM ${i + 1}` : "VRAM") + (c.engine && multi ? " · engine" : "");
+        return metric(lbl, c.used_gib || 0, c.total_gib || 1,
+          `${(c.used_gib||0).toFixed(2)} / ${(c.total_gib||0).toFixed(2)} GiB · ${(c.free_gib||0).toFixed(2)} free`);
+      }).join("")
+    : metric("VRAM", 0, 1, "—");
+  const gpuNames = [...new Set(cards.map(c=>c.name).filter(Boolean))];
   $("hw").innerHTML =
     metric("RAM", sy.ram_used_gb||0, sy.ram_total_gb||1, `${sy.ram_used_gb||0} / ${sy.ram_total_gb||0} GiB · ${sy.ram_avail_gb||0} free`) +
-    (sv.vram
-      ? metric("VRAM", sv.vram.used_gib, sv.vram.total_gib, `${sv.vram.used_gib.toFixed(2)} / ${sv.vram.total_gib.toFixed(2)} GiB · ${sv.vram.free_gib.toFixed(2)} free`)
-      : metric("VRAM", 0, 1, "—")) +
+    vramHtml +
     metric("disk /", (sy.disk_total_gb||1)-(sy.disk_free_gb||0), sy.disk_total_gb||1, `${sy.disk_free_gb||0} GB free of ${sy.disk_total_gb||0}`) +
-    `<div class="hw-gpu"><span class="g1">${sv.gpu || sy.gpu || "?"} · driver ${sv.driver || "?"}</span></div>`;
+    `<div class="hw-gpu"><span class="g1">${(gpuNames[0] || sv.gpu || sy.gpu || "?")}${cards.length>1?` ×${cards.length}`:""} · driver ${sv.driver || "?"}</span>` +
+    (gpuNames.length>1?`<span class="g2">${gpuNames.join(" · ")}</span>`:"") +
+    `</div>`;
   $("gpuLine").textContent = `${sy.cores||"?"} cores · ${sy.cpu||""} · build ${e.sha8||"?"} · runtime 26.44 ${e.runtime26_44 ? "present" : "MISSING"}`;
 
   const bake = m.bake || {};

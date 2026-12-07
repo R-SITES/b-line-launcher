@@ -365,13 +365,15 @@ def unit_active() -> bool:
 _VRAM_CACHE: dict = {"t": 0.0, "v": None}
 
 
-def vram_state(pci: str = "") -> dict | None:
+def vram_state(pci: str = "") -> list | None:
     """Device memory from Level Zero Sysman, the same call the engine's l0::vram_state uses.
 
-    ./vram-state [pci] prints {"pci","total_gib","free_gib","used_gib"}. Cached 5 s: the UI
-    polls every 4 s and the query spawns a process. The helper needs the loader/driver
-    environment the engine runs on (unpacked 26.44 + our 1.34 loader), which a desktop
-    shell does not have, so it is built here instead of inherited.
+    ./vram-state [pci] prints a JSON ARRAY of every card with on-board memory:
+    [{"pci","name","total_gib","free_gib","used_gib"}, ...] (multi-GPU ready). Pass a pci
+    address to limit it to one card. Cached 5 s: the UI polls every 4 s and the query
+    spawns a process. The helper needs the loader/driver environment the engine runs on
+    (unpacked 26.44 + our 1.34 loader), which a desktop shell does not have, so it is
+    built here instead of inherited.
     """
     if not VRAM_BIN.is_file():
         return None
@@ -394,10 +396,10 @@ def vram_state(pci: str = "") -> dict | None:
     try:
         p = subprocess.run([str(VRAM_BIN)] + ([pci] if pci else []),
                            capture_output=True, text=True, timeout=10, env=env)
-        if p.returncode == 0 and p.stdout.startswith("{"):
-            d = json.loads(p.stdout)
-            if "error" not in d:
-                v = d
+        if p.returncode == 0 and p.stdout.startswith("["):
+            arr = json.loads(p.stdout)
+            if isinstance(arr, list) and arr:
+                v = arr
     except Exception:  # noqa: BLE001
         pass
     _VRAM_CACHE["t"] = now
@@ -594,7 +596,12 @@ def server_state() -> dict:
             st["pci"] = dev.get("pci", "")
         except Exception:  # noqa: BLE001
             pass
-    st["vram"] = vram_state(st.get("pci", ""))
+    # VRAM for EVERY card (multi-GPU); mark the one the engine is serving
+    cards = vram_state() or []
+    engine_pci = st.get("pci", "")
+    for c in cards:
+        c["engine"] = bool(engine_pci) and c.get("pci") == engine_pci
+    st["vram"] = cards
     return st
 
 

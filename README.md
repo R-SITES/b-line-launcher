@@ -4,7 +4,9 @@ A local web control surface for the [B-Line](https://github.com/nxtlvlyt/b-line)
 inference engine on Intel Arc — launch, tune, and watch a served Qwen4 / Qwen3.8 MoE bake
 without touching the command line.
 
-It is a single stdlib Python server plus one HTML page (no framework, no build step). The
+It is a single stdlib Python server plus one HTML page — no framework, and nothing to build
+to run it. An optional small C helper (`vram-state.c`) adds the per-card VRAM bars (see
+[Building the VRAM helper](#building-the-vram-helper-optional)). The
 server drives the engine through a user systemd unit (`bline-serve`) so the 21 GiB engram
 load survives your session, and reads the engine's `/metrics`, `/v1/models` and `serve.log`
 for live telemetry.
@@ -26,7 +28,8 @@ for live telemetry.
 - **Load Last Launch / Load Live Launch** — pull the settings + overrides of the last
   launch, or of whatever is *actually* running (parsed back out of the systemd unit's
   `ExecStart`, so it works for launches made from the CLI too).
-- **Hardware** — RAM / VRAM / disk status bars with live percentages, GPU + driver.
+- **Hardware** — RAM / VRAM / disk status bars with live percentages. Multi-GPU ready: one
+  VRAM bar per card (the card the engine is serving is marked), plus GPU model + driver.
 - **Live** — requests, KV used, hot/total experts, generated tokens, prefix-cache hits,
   spec-decode acceptance and tokens/step, server RSS — plus a `serve.log` tail.
 - **Quick Test** — send a prompt to the live server and see tok/s, finish reason and
@@ -69,6 +72,22 @@ python3 server.py    # http://127.0.0.1:9878
 
 The launcher binds **loopback only** (`127.0.0.1`). Set `BLINE_LAUNCHER_PORT` to change
 the port.
+
+## Building the VRAM helper (optional)
+
+The Hardware panel's VRAM bar reads device memory through a small Level Zero Sysman helper.
+The launcher runs fine without it — the VRAM bar just shows "—". To enable it, compile
+`vram-state.c` against your Level Zero loader (the same one the B-Line engine uses):
+
+```bash
+gcc -O2 -I"$ZE_INCLUDE" vram-state.c -o vram-state \
+    -L"$ZE_LIB" -lze_loader -Wl,-rpath,"$ZE_LIB"
+```
+
+`$ZE_INCLUDE` / `$ZE_LIB` point at the Level Zero `zes_api.h` headers and `libze_loader.so`
+(on the reference box: `~/ze-loader-1.34.0/include` and `~/ze-loader-1.34.0/lib`). The
+helper enumerates **every** GPU with on-board memory, so a 4×B70 box shows four VRAM bars —
+one per card, with the card the engine is serving marked.
 
 ## File structure
 
