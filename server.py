@@ -41,6 +41,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -109,6 +110,7 @@ PRESETS = ROOT / "presets.json"
 DELETED_BUILTINS = ROOT / "deleted-builtins.json"
 FLAGS_DB = ROOT / "flags_db.json"
 LAST_LAUNCH = ROOT / "last-launch.json"
+TOKEN_STATS = ROOT / "token-stats.json"
 VRAM_BIN = ROOT / "vram-state"
 UNIT = "bline-serve"
 PORT = int(os.environ.get("BLINE_LAUNCHER_PORT", "9878"))
@@ -431,6 +433,54 @@ def served_model_path() -> str | None:
     return v
 
 
+_TOKEN_LOCK = threading.Lock()
+
+
+def _load_token_stats() -> dict:
+    try:
+        d = json.loads(TOKEN_STATS.read_text())
+        if isinstance(d, dict):
+            return d
+    except Exception:  # noqa: BLE001
+        pass
+    return {"all_time": 0, "per_model": {}, "last_seen": 0, "last_model": ""}
+
+
+def accumulate_tokens(generated: int, model: str):
+    """Fold the engine's generation counter into a persistent all-time + per-model total.
+
+    The engine counter resets on every server restart, so only the delta is added when the
+    counter advanced for the SAME model; a drop (restart or model switch) just re-baselines
+    the last-seen value. Counting starts now - there is no history to backfill."""
+    if generated <= 0 or not model:
+        return
+    with _TOKEN_LOCK:
+        s = _load_token_stats()
+        last_seen = int(s.get("last_seen", 0) or 0)
+        last_model = s.get("last_model", "")
+        if last_seen and generated >= last_seen and model == last_model:
+            delta = generated - last_seen
+            if delta > 0:
+                s["all_time"] = int(s.get("all_time", 0) or 0) + delta
+                pm = s.setdefault("per_model", {})
+                pm[model] = int(pm.get(model, 0) or 0) + delta
+        s["last_seen"] = generated
+        s["last_model"] = model
+        try:
+            TOKEN_STATS.write_text(json.dumps(s, indent=1))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def token_totals(model: str):
+    """(all_time, model_total) for the header pill. model_total is the persistent per-model
+    total for `model` (0 if it has not been tracked yet)."""
+    s = _load_token_stats()
+    all_time = int(s.get("all_time", 0) or 0)
+    model_total = int((s.get("per_model") or {}).get(model, 0) or 0)
+    return all_time, model_total
+
+
 # ---------------------------------------------------------------- facts
 
 def model_status() -> dict:
@@ -627,6 +677,10 @@ def server_state() -> dict:
         c["engine"] = bool(engine_pci) and c.get("pci") == engine_pci
     st["vram"] = cards
     st["served_model"] = served_model_path()
+    # Persistent token totals: fold the engine's session counter into an all-time +
+    # per-model running total (starts now; no history to backfill), then read it back.
+    accumulate_tokens(st["generated"], st["model"])
+    st["tokens_all_time"], st["tokens_model"] = token_totals(st["model"])
     return st
 
 

@@ -12,6 +12,7 @@ presets.json
 presets.json.bak-*
 deleted-builtins.json
 last-launch.json
+token-stats.json
 
 # Logs
 nohup.out
