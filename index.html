@@ -262,7 +262,7 @@ pre{margin:0; background:var(--bg); border:1px solid var(--border); border-radiu
   <span class="pill" id="tokPill" title="cumulative since server start">—</span>
   <select id="buildSelect" class="build-select" title="engine build"></select>
   <select id="modelSelect" class="build-select" title="model / engine"></select>
-  <span class="appver" id="appVer">2.0.0</span>
+  <span class="appver" id="appVer">3.0.1</span>
 </header>
 
 <main>
@@ -423,6 +423,19 @@ const FIELDS = ["port","host","slots","context","kv_pool","kv","reserve","prefil
   "sample_threads","thinking_budget","effort_raise","temperature","top_p","top_k","min_p",
   "presence_penalty","repetition_penalty","decode_wire","vision","drafter","drafter_cut",
   "feat_tap","step_rows","card"];
+// Mirrors the server's DEFAULTS. applyPreset spreads this first so a key a preset omits
+// (drafter_path, model, build, ...) resets to its default instead of leaking the previous
+// preset's value. drafter_path "" = use the default DFlash2 drafter; "none" = MTP-only lane.
+const DEFAULT_SETTINGS = {
+  port: "8000", host: "127.0.0.1", card: "0", slots: "16", context: "262144",
+  build: "build", model: "", drafter_path: "",
+  kv_pool: "auto", kv: "int8-v4", vision: "1", reserve: "1.6",
+  prefill_chunk: "4096", thinking_budget: "8192", effort_raise: "1",
+  drafter: "1", drafter_cut: "0", feat_tap: "1", step_rows: "32",
+  sample_threads: "8", decode_wire: "bf16",
+  temperature: "", top_p: "", top_k: "", min_p: "",
+  presence_penalty: "", repetition_penalty: ""
+};
 const SETTINGS_ENVS = new Set(["XEN_SLOTS","XEN_CONTEXT","XEN_KV","XEN_VISION","XEN_RESERVE",
   "XEN_PREFILL_CHUNK","XEN_THINKING_BUDGET","XEN_EFFORT_RAISE","XEN_DRAFTER","XEN_DRAFTER_CUT",
   "XEN_SAMPLE_THREADS","XEN_TEMPERATURE","XEN_TOP_P","XEN_TOP_K","XEN_MIN_P",
@@ -754,9 +767,14 @@ async function applyPreset(i){
   _launchCleared = false;
   const p = (S.presets||[])[i];
   if (!p) return;
-  const merged = {...S.settings, ...(p.settings||{})};
+  // REPLACE, not merge: a key the preset omits (e.g. drafter_path) must reset to its
+  // default, or the previous preset's value leaks through (the MTP "none" drafter_path
+  // used to stick into ART/AGENT, so they never loaded DFlash2).
+  const merged = {...DEFAULT_SETTINGS, ...(p.settings||{})};
   await api("/api/settings", merged);
-  await api("/api/overrides", {overrides: p.overrides || {}, clear: false});
+  // Clear first, then apply this preset's overrides: a preset that omits XEN_MTP must
+  // not inherit the previous preset's XEN_MTP.
+  await api("/api/overrides", {overrides: p.overrides || {}, clear: true});
   await loadFlags();
   await load();
   toast("preset applied", p.name);

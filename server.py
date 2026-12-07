@@ -60,9 +60,13 @@ def cur_model() -> Path:
     return Path(settings().get("model") or MODEL).expanduser()
 
 
-def cur_drafter() -> Path:
+def cur_drafter():
+    """The DFlash2 drafter path, or None when the settings ask for no block drafter
+    (drafter_path == "none" — the MTP-head-alone lane). Callers must handle None."""
     p = settings().get("drafter_path") or ""
     if p:
+        if str(p).strip().lower() == "none":
+            return None
         return Path(p).expanduser()
     if "qfn" in str(cur_model()).lower():
         return (MODELS_DIR / "qfn38-dflash2").expanduser()
@@ -114,7 +118,7 @@ TOKEN_STATS = ROOT / "token-stats.json"
 VRAM_BIN = ROOT / "vram-state"
 UNIT = "bline-serve"
 PORT = int(os.environ.get("BLINE_LAUNCHER_PORT", "9878"))
-APP_VERSION = "2.0.0"
+APP_VERSION = "3.0.1"
 
 DEFAULTS = {
     "port": 8000, "host": "127.0.0.1", "card": 0, "slots": 16, "context": 262144,
@@ -227,6 +231,21 @@ BUILTIN_PRESETS = [
                    "XEN_HOT_RANK": "auto", "XEN_MOE_CPU": "avx512", "XEN_MOE_CPU_PCT": "100",
                    "XEN_SEG_ROWS": "8", "XEN_MOE_CPU_MIN_COLD": "1",
                    "XEN_MOE_CPU_TIMEOUT_MS": "1000", "XEN_MOE_CPU_THREADS": "22"}},
+    {"name": "35B MTP head", "builtin": True,
+     "sub": "Qwen4-35B-A3B on the checkpoint's OWN MTP drafter (runtime/mtp-int4-vhead-1207, the 1207 weight update) instead of DFlash2 — drafter_path none, XEN_MTP set, depth 3. A/B against the DFlash2 lane.",
+     "settings": {"port": "8000", "host": "127.0.0.1", "slots": "16", "context": "1048576",
+                  "kv_pool": "auto", "kv": "int8-v4", "reserve": "1.5", "prefill_chunk": "2048",
+                  "sample_threads": "8", "thinking_budget": "1024", "effort_raise": "1",
+                  "temperature": "0.6", "top_p": "0.95", "top_k": "20", "min_p": "0.05",
+                  "presence_penalty": "", "repetition_penalty": "", "decode_wire": "bf16",
+                  "vision": "0", "drafter": "1", "drafter_cut": "0", "feat_tap": "1",
+                  "step_rows": "32", "card": "0", "drafter_path": "none"},
+     "overrides": {"XEN_REQ_LOG": "1", "XEN_PLE_RESIDENT": "1", "XEN_PREFIX_CACHE_GIB": "1",
+                   "XEN_HOT_RANK": "auto", "XEN_MOE_CPU": "avx512", "XEN_MOE_CPU_PCT": "100",
+                   "XEN_SEG_ROWS": "8", "XEN_MOE_CPU_MIN_COLD": "1",
+                   "XEN_MOE_CPU_TIMEOUT_MS": "1000", "XEN_MOE_CPU_THREADS": "22",
+                   "XEN_MTP": "~/models/qwen4-35b-a3b-w4/runtime/mtp-int4-vhead-1207",
+                   "XEN_MTP_DEPTH": "3", "XEN_DRAFT_VOCAB": "98304"}},
 ]
 
 # host-RAM holders worth offering to stop before a launch (never the engine itself)
@@ -378,6 +397,116 @@ def reconcile_served_name(ov: dict, model: Path) -> dict:
     if not have or have == auto or have in known_generated_names(model.parent):
         ov["XEN_SERVED_NAME"] = auto
     return ov
+
+
+# ------------------------------------------------- Hermes model-name sync
+
+def hermes_config_path() -> Path:
+    """~/.hermes/config.yaml, honouring HERMES_HOME (the gateway may run a profile home)."""
+    home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
+    return Path(home).expanduser() / "config.yaml"
+
+
+def hermes_model_route() -> dict:
+    """The top-level `model:` block of Hermes's config -> {default, provider, base_url, ...}.
+    Read as text on purpose: the launcher is stdlib-only and must not import Hermes."""
+    try:
+        text = hermes_config_path().read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    in_model = False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            in_model = line.rstrip() == "model:"
+            continue
+        if in_model:
+            key, sep, val = line.strip().partition(":")
+            if sep and key in ("default", "model", "provider", "base_url", "api_mode"):
+                out[key] = val.strip().strip("'\"")
+    return out
+
+
+def set_hermes_model_default(name: str) -> str:
+    """Point Hermes's active model at *name*, in place and atomically.
+
+    Only the `default:` line of the top-level `model:` block changes — provider, base_url
+    and every other key stay as they are (the launcher must never re-route Hermes, only
+    keep its model id in step with the name it is actually serving). Returns '' on success
+    or a short error string."""
+    path = hermes_config_path()
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        return f"cannot read {path}: {exc}"
+    lines = text.splitlines(keepends=True)
+    start = None
+    for i, line in enumerate(lines):
+        if line.rstrip("\r\n") == "model:":
+            start = i
+            break
+    if start is None:
+        return f"no top-level model: block in {path}"
+    default_re = re.compile(r"^(\s+)default:\s*(.*?)\s*$")
+    found = False
+    for j in range(start + 1, len(lines)):
+        raw = lines[j].rstrip("\r\n")
+        if raw.strip() and not raw.startswith((" ", "\t")):
+            break
+        m = default_re.match(raw)
+        if m:
+            lines[j] = f"{m.group(1)}default: {name}\n"
+            found = True
+            break
+    if not found:
+        lines.insert(start + 1, f"  default: {name}\n")
+    new_text = "".join(lines)
+    if new_text == text:
+        return ""
+    try:
+        bak = path.with_name(path.name + ".bak-servedname")
+        if not bak.exists():
+            bak.write_text(text, encoding="utf-8")
+            os.chmod(bak, 0o600)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(new_text, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError as exc:
+        return f"cannot write {path}: {exc}"
+    return ""
+
+
+def sync_hermes_served_name(served: str, port: int) -> str:
+    """Follow the served model name in Hermes when (and only when) Hermes is pointed at
+    THIS launcher's loopback endpoint. Another route (deepseek, :8085 strata, ...) is left
+    untouched: the launcher never hijacks the agent's provider.
+
+    Returns a note for the launch result, '' when there was nothing to do."""
+    served = str(served or "").strip()
+    if not served:
+        return ""
+    route = hermes_model_route()
+    base = route.get("base_url") or ""
+    try:
+        u = urllib.parse.urlparse(base if "://" in base else "http://" + base)
+        host = (u.hostname or "").lower()
+        uport = u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return ""
+    if host not in ("127.0.0.1", "localhost", "::1") or uport != int(port):
+        return ""
+    current = route.get("default") or route.get("model") or ""
+    if current == served:
+        return ""
+    err = set_hermes_model_default(served)
+    if err:
+        print(f"[b-line-launcher] Hermes model sync failed: {err}", flush=True)
+        return f"Hermes model NOT updated: {err}"
+    print(f"[b-line-launcher] Hermes model: {current or '(unset)'} -> {served}", flush=True)
+    return f"· Hermes model → {served}"
 
 
 def save_settings(new: dict) -> dict:
@@ -562,12 +691,16 @@ def model_status() -> dict:
          "mtp": (MODEL / "runtime/mtp-int4-vhead").is_dir()}
     m["total_gb"] = round(sum(f.stat().st_size for f in MODEL.rglob("*") if f.is_file()) / 1e9, 2) if MODEL.is_dir() else 0
     m["files"] = sum(1 for f in MODEL.rglob("*") if f.is_file()) if MODEL.is_dir() else 0
-    m["drafter_path"] = str(DRAFTER)
-    m["drafter_ok"] = (DRAFTER / "config.json").is_file() and (DRAFTER / "model.safetensors").is_file()
-    try:
-        m["drafter_mb"] = round((DRAFTER / "model.safetensors").stat().st_size / 1e6, 1)
-    except Exception:  # noqa: BLE001
+    m["drafter_path"] = "none" if DRAFTER is None else str(DRAFTER)
+    if DRAFTER is None:
+        m["drafter_ok"] = False
         m["drafter_mb"] = 0
+    else:
+        m["drafter_ok"] = (DRAFTER / "config.json").is_file() and (DRAFTER / "model.safetensors").is_file()
+        try:
+            m["drafter_mb"] = round((DRAFTER / "model.safetensors").stat().st_size / 1e6, 1)
+        except Exception:  # noqa: BLE001
+            m["drafter_mb"] = 0
     bake = {"bake": q.get("xenithium_bake") or q.get("quant_method"),
             "bits": q.get("bits"), "group": q.get("group_size"),
             "ple": tc.get("ple_embedding_dtype"),
@@ -797,7 +930,8 @@ def env_overrides(s: dict) -> list[str]:
     if b and b != "build":
         env["XEN_BIN"] = str(BLINE / b / "xenithium-server")
     env["MODEL"] = str(cur_model())
-    env["DRAFTER"] = str(cur_drafter())
+    _dr = cur_drafter()
+    env["DRAFTER"] = "none" if _dr is None else str(_dr)
     env["HOST"] = str(s["host"])
     env["PORT"] = str(s["port"])
     env["XEN_SLOTS"] = str(s["slots"])
@@ -856,12 +990,20 @@ def launch(s: dict) -> dict:
         if unit_active():
             break
         time.sleep(0.5)
+    # Keep Hermes's active model id in step with the name this launch advertises, or the
+    # gateway keeps asking for the previous checkpoint's id and answers 404 ("The model
+    # `...` does not exist") on every agent turn. Guarded to a route aimed at this port.
+    served = next((e.split("=", 1)[1] for e in env_overrides(s) if e.startswith("XEN_SERVED_NAME=")), "")
+    hermes_note = sync_hermes_served_name(served, int(s["port"]))
     try:
         LAST_LAUNCH.write_text(json.dumps(
             {"settings": dict(s), "cmd": cmd_preview(s), "ts": time.time()}, indent=1))
     except Exception:  # noqa: BLE001
         pass
-    return {"ok": True, "message": f"{UNIT} started", "cmd": cmd_preview(s)}
+    message = f"{UNIT} started"
+    if hermes_note:
+        message += " " + hermes_note
+    return {"ok": True, "message": message, "cmd": cmd_preview(s), "served_name": served}
 
 
 # ------------------------------------------------------- load live / last launch
@@ -1247,6 +1389,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    # If an engine is already up (started earlier, or the unit survived a launcher restart),
+    # bring Hermes's model id in step with what that unit actually advertises.
+    try:
+        live = live_launch()
+        if live:
+            sync_hermes_served_name(
+                str((live.get("overrides") or {}).get("XEN_SERVED_NAME") or ""),
+                int((live.get("settings") or {}).get("port") or PORT))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[b-line-launcher] hermessync skipped: {exc}", flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"[b-line-launcher] http://127.0.0.1:{PORT}")
     try:
