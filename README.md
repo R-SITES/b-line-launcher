@@ -1,5 +1,7 @@
 # B-Line Launcher
 
+![B-Line Launcher](screenshot.png)
+
 A local web control surface for the [B-Line](https://github.com/nxtlvlyt/b-line) (Xenithium)
 inference engine on Intel Arc — launch, tune, and watch a served Qwen4 / Qwen3.8 MoE bake
 without touching the command line.
