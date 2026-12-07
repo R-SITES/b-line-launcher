@@ -341,6 +341,45 @@ def auto_served_name(model: Path) -> str:
     return _model_env_served_name(model) or model.name
 
 
+def known_generated_names(models_dir: Path) -> set[str]:
+    """Every served name the launcher itself generates: checkpoint folder names (the Model
+    list) plus the XEN_SERVED_NAME pins inside b-line/models/**/*.env. A name from this set
+    was generated for some checkpoint, not typed by hand, so it must follow the selected
+    model instead of surviving the model change as a stale alias."""
+    names: set[str] = set()
+    try:
+        for p in models_dir.iterdir():
+            if p.is_dir() and (p / "config.json").is_file():
+                names.add(p.name)
+    except OSError:
+        pass
+    for d in (BLINE / "models", BLINE / "models" / "presets"):
+        for f in sorted(d.glob("*.env")):
+            try:
+                for line in f.read_text().splitlines():
+                    line = line.strip()
+                    if line.startswith("XEN_SERVED_NAME") and "=" in line:
+                        v = line.partition("=")[2].strip().strip("\"'")
+                        if v:
+                            names.add(v)
+            except OSError:
+                continue
+    return names
+
+
+def reconcile_served_name(ov: dict, model: Path) -> dict:
+    """Keep overrides.XEN_SERVED_NAME in step with the selected checkpoint.
+
+    Empty, already correct, or a generated name belonging to ANY checkpoint (the selected
+    one, the previous one, or one dropped long ago) all resolve to the selected model's auto
+    name. Only a hand-typed alias that matches no checkpoint at all is kept."""
+    auto = auto_served_name(model)
+    have = str(ov.get("XEN_SERVED_NAME") or "").strip()
+    if not have or have == auto or have in known_generated_names(model.parent):
+        ov["XEN_SERVED_NAME"] = auto
+    return ov
+
+
 def save_settings(new: dict) -> dict:
     cur = settings()
     ov = dict(cur.get("overrides") or {})
@@ -349,11 +388,9 @@ def save_settings(new: dict) -> dict:
     cur.update(new)
     # The served name follows the checkpoint: generated (folder name / .env pin) and
     # inserted into overrides whenever it is empty or still the previous model's generated
-    # name. A name the owner typed by hand is kept.
+    # name. A name typed by hand is kept.
     new_model = Path(str(cur.get("model") or MODEL))
-    have = str(ov.get("XEN_SERVED_NAME") or "").strip()
-    if not have or have == auto_served_name(old_model):
-        ov["XEN_SERVED_NAME"] = auto_served_name(new_model)
+    ov = reconcile_served_name(ov, new_model)
     cur["overrides"] = ov
     CONFIG.write_text(json.dumps(cur, indent=1))
     return cur
@@ -753,7 +790,7 @@ def deleted_builtins_list() -> list[str]:
 def env_overrides(s: dict) -> list[str]:
     """Ordered env assignments for the launch line. A flag-panel override replaces the
     setting's own value instead of stacking a second assignment of the same name."""
-    ov = dict(s.get("overrides") or {})
+    ov = reconcile_served_name(dict(s.get("overrides") or {}), cur_model())
     env: dict[str, str] = {}
     env["CARD"] = str(s["card"])
     b = str(s.get("build") or "build")

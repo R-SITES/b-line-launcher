@@ -13,6 +13,7 @@ knows a setting is a select and what it may take. Output: flags_db.json.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -80,7 +81,13 @@ def main() -> int:
             "type": kind,
             "section": cur_section,
         })
-    out.write_text(json.dumps({"source": str(md), "count": len(rows), "flags": rows}, indent=1))
+    # Portable label: the live path is under $HOME, and a published flags_db.json must never
+    # carry a username (mirror-leak rule) - write ~/b-line/docs/server-env.md, not /home/<user>/...
+    src = str(md)
+    home = str(Path.home())
+    if src.startswith(home + os.sep):
+        src = "~" + src[len(home):]
+    out.write_text(json.dumps({"source": src, "count": len(rows), "flags": rows}, indent=1))
     kinds = {}
     for r in rows:
         kinds[r["type"]] = kinds.get(r["type"], 0) + 1
